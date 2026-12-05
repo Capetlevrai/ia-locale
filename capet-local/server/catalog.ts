@@ -151,6 +151,15 @@ export interface HfFile {
   sha256: string;
   /** Unique name under the models folder: HF file names collide across repos. */
   localName: string;
+  /**
+   * Earlier local names of this file, from before its maker replaced it under the same HF
+   * name (AtomicChat's refresh of 2026-12-05: same name, same size to the byte, same tensor
+   * table, other weights, so only the SHA-256 tells them apart and a file already on the disk
+   * is never hashed again). A copy under one of these names is no longer loaded by any entry:
+   * it is deleted when this file is downloaded (index.server.ts, dropReplaced), which also
+   * frees the room the new one needs.
+   */
+  replaces?: string[];
 }
 
 export interface CatalogModel {
@@ -170,6 +179,8 @@ export interface CatalogModel {
   /**
    * Size (bytes) of a per-layer n-gram table embedded inside `main` (monolithic Qwen4 GGUFs
    * like AtomicChat's). Stays on CPU/SSD via --lazy-mode on and is excluded from GPU VRAM maths.
+   * Read from the GGUF header: byte size of the `per_layer_token_embd.weight` tensor
+   * (128 x 160003584 values; Q4_1 = 20 bytes per 32 values, Q4_0 = 18).
    */
   embeddedPleBytes?: number;
   mmproj?: HfFile;
@@ -308,8 +319,13 @@ const QWEN4_IQ3_MAIN: HfFile = {
   localName: "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
 };
 
-/** AtomicChat's uncensored Qwen4-35B-A3B repo, pinned so sizes and SHA-256 hashes stay exact. */
-const ATOMICCHAT_REVISION = "0217a7f2c076fa8bc21dbbc90216d2dfadf1d35f";
+/**
+ * AtomicChat's uncensored Qwen4-35B-A3B repo, pinned so sizes and SHA-256 hashes stay exact.
+ * 2026-12-05: every GGUF was re-quantized from a stronger edit (refusal direction at scale 1.8
+ * instead of 1.1) and pushed under the same file names. Was 0217a7f2 (scale 1.1); the local
+ * names carry "-r2" so a file from that revision is not taken for the new one (HfFile.replaces).
+ */
+const ATOMICCHAT_REVISION = "cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681";
 
 const SWIFT_MMPROJ: HfFile = {
   repo: "ukisai/Swift-1.5-Qwen3.8-27B-GGUF",
@@ -452,10 +468,11 @@ export const MODELS: CatalogModel[] = [
       file: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf",
       revision: ATOMICCHAT_REVISION,
       size: 35430220064,
-      sha256: "f477a6dd55d0479f6b3760dca6a130afb79a3b73261fb8d90e7d4470a768b804",
-      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf",
+      sha256: "b67d10ea4ec58280bf634092cd95f41dd3ae76c2cafde725998525240286f30b",
+      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-r2.gguf",
+      replaces: ["Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf"],
     },
-    embeddedPleBytes: 12800284160,
+    embeddedPleBytes: 12800286720,
     mmproj: QWEN4_MMPROJ,
     mtp: true,
     mtpDraftMax: 2,
@@ -479,10 +496,11 @@ export const MODELS: CatalogModel[] = [
       file: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf",
       revision: ATOMICCHAT_REVISION,
       size: 31088349472,
-      sha256: "40661857467d105a9da9d1b5f11723c8e2af15bf69ea593d5868819a6fc1650e",
-      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf",
+      sha256: "1c18a64d3ed618692cd98a254294b570e67575808a6ccba82ec774bde3cb96b5",
+      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-r2.gguf",
+      replaces: ["Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf"],
     },
-    embeddedPleBytes: 11520258240,
+    embeddedPleBytes: 11520258048,
     mmproj: QWEN4_MMPROJ,
     mtp: true,
     mtpDraftMax: 2,

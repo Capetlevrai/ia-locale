@@ -14,7 +14,7 @@ Ce qu'il faut
   (moteur Vulkan, plus lent que sur NVIDIA). Pilote à jour obligatoire.
   Linux et Radeon RX 9070 XT, mesuré avec Qwen4 12 et 16 Go : environ 90 tokens/s en
   écriture, 2 300 en lecture (la vision y tourne sur le processeur pour laisser la carte au
-  modèle ; réglage livré à partir de la prochaine version). Le moteur ROCm d'AMD est proposé
+  modèle ; réglage livré depuis la 0.3.18). Le moteur ROCm d'AMD est proposé
   en option (page IA locale, « Moteur ») : il écrit moins vite sur cette carte. Selon ta
   Radeon, ton pilote et ton système, le plus rapide des deux change : essaie les deux.
   Mac : prise en charge expérimentale (moteur Metal). La mémoire est partagée et macOS en

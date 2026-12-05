@@ -48,8 +48,8 @@ Détails, modèles proposés et dépannage : [LISEZMOI.txt](LISEZMOI.txt).
 
 ### Vitesse mesurée : Linux, AMD Radeon RX 9070 XT 16 Go
 
-Mesuré par un contributeur ([PR #3](https://github.com/Capetlevrai/ia-locale/pull/3)), réglage livré à partir de la prochaine
-version (après la 0.3.17). Ryzen 7 9800X3D, 32 Go de RAM, Arch Linux, Mesa RADV 26.3. Qwen4 35B-A3B 12 et 16 Go
+Mesuré par un contributeur ([PR #3](https://github.com/Capetlevrai/ia-locale/pull/3)), réglage livré depuis la 0.3.18.
+Ryzen 7 9800X3D, 32 Go de RAM, Arch Linux, Mesa RADV 26.3. Qwen4 35B-A3B 12 et 16 Go
 (UD-IQ3_XXS), 64K de contexte, cache KV q8_0. Réglage automatique du plugin sur AMD + Linux :
 vision sur le processeur, experts restants en mémoire épinglée, marge de 640 Mo (environ
 5 couches sur 42 sur le processeur, contre 13 avant). Prompt de 16K tokens puis 1 500 tokens

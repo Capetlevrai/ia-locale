@@ -16,7 +16,7 @@ import {
   type Status,
 } from "./shared/rpc";
 import { localSettings, LocalSettingsSchema, type Backend, type LocalSettings } from "./shared/settings";
-import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ROCM, RUNTIME, type CatalogModel, type RuntimeVariant } from "./server/catalog";
+import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ROCM, RUNTIME, type CatalogModel, type HfFile, type RuntimeVariant } from "./server/catalog";
 import { cancelJob, diskFree, diskSpaceProblem, hfUrl, isRunning, jobProgress, startJob } from "./server/download";
 import * as engine from "./server/engine";
 import { callsInFlight, gatewayError, recentCalls, startGateway, stopGateway } from "./server/gateway";
@@ -167,6 +167,25 @@ export default function contribute(server: PluginServerContext) {
     const stillNeeded = !!projector && MODELS.some((other) => other.mmproj?.localName === projector && otherActive(other));
     if (projector && !stillNeeded) names.push(projector);
     return names.flatMap((name) => [engine.modelPath(name), `${engine.modelPath(name)}.part`]).filter((file) => existsSync(file));
+  }
+
+  /**
+   * Before a download: delete the copies kept under the earlier names of files their maker
+   * replaced (HfFile.replaces). No entry loads them any more, and the new file, as large as
+   * the old one, would often not fit next to it. Never a name another entry still uses.
+   */
+  function dropReplaced(files: HfFile[]): void {
+    const inUse = new Set(MODELS.flatMap((m) => [m.main, m.ple, m.mmproj, m.dflash]).map((f) => f?.localName));
+    for (const name of files.flatMap((f) => f.replaces ?? [])) {
+      if (inUse.has(name)) continue;
+      for (const file of [engine.modelPath(name), `${engine.modelPath(name)}.part`]) {
+        try {
+          rmSync(file, { force: true });
+        } catch {
+          // Only disk space: Windows locks a file an engine of the previous version still maps.
+        }
+      }
+    }
   }
 
   function enabledMcps(values: LocalSettings) {
@@ -395,6 +414,7 @@ export default function contribute(server: PluginServerContext) {
       const model = findModel(modelId ?? null);
       if (!model) throw new Error(`Modèle inconnu : ${modelId}`);
       const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : [model.main, ...(model.ple ? [model.ple] : []), ...(model.mmproj ? [model.mmproj] : [])];
+      dropReplaced(files);
       void startJob(
         `${part}:${model.id}`,
         model.label,
@@ -650,6 +670,7 @@ export default function contribute(server: PluginServerContext) {
     }
     const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : [model.main, ...(model.ple ? [model.ple] : []), ...(model.mmproj ? [model.mmproj] : [])];
     if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
+    dropReplaced(files);
     const wanted = files.map((f) => ({ url: hfUrl(f), dest: engine.modelPath(f.localName), size: f.size, sha256: f.sha256 }));
     // Said now, in plain words, rather than a download that « starts » and fails at once.
     const problem = diskSpaceProblem(wanted);
