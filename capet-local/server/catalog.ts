@@ -308,8 +308,13 @@ const QWEN4_IQ3_MAIN: HfFile = {
   localName: "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
 };
 
-/** AtomicChat's uncensored Qwen4-35B-A3B repo, pinned so sizes and SHA-256 hashes stay exact. */
-const ATOMICCHAT_REVISION = "0217a7f2c076fa8bc21dbbc90216d2dfadf1d35f";
+/**
+ * AtomicChat's uncensored Qwen4-35B-A3B repo, pinned so sizes and SHA-256 hashes stay exact.
+ * 2026-12-05 refresh: stronger refusal edit (LoRA scale 1.8 instead of 1.1), every file re-quantized.
+ * Same names and sizes as before, so the local names get a -v2 suffix: an old file already on
+ * disk would otherwise pass as downloaded (download.ts skips existing files).
+ */
+const ATOMICCHAT_REVISION = "cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681";
 
 const SWIFT_MMPROJ: HfFile = {
   repo: "ukisai/Swift-1.5-Qwen3.8-27B-GGUF",
@@ -452,8 +457,8 @@ export const MODELS: CatalogModel[] = [
       file: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf",
       revision: ATOMICCHAT_REVISION,
       size: 35430220064,
-      sha256: "f477a6dd55d0479f6b3760dca6a130afb79a3b73261fb8d90e7d4470a768b804",
-      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf",
+      sha256: "b67d10ea4ec58280bf634092cd95f41dd3ae76c2cafde725998525240286f30b",
+      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-v2.gguf",
     },
     embeddedPleBytes: 12800284160,
     mmproj: QWEN4_MMPROJ,
@@ -474,13 +479,16 @@ export const MODELS: CatalogModel[] = [
     description: "Répond aussi aux demandes que les autres modèles refusent. Hybride VRAM + RAM (64K de contexte, 32 Go de RAM requis).",
     // Measured 2026-12-04 on RTX 4090 (b12977, 12 GB sim, MTP depth 2, 64K ctx):
     // 54-66 tok/s (57.2% MTP), 29/42 layers overflowing, Tetris first-shot clean (0 JS errors).
+    // v2 (scale 1.8) on RX 9070 XT 16 GB (b12977 Vulkan, 64K ctx, no MTP on AMD): 1904 tok/s prompt,
+    // 15.4 GB VRAM + 3.7 GB GTT, PPL 2.395 (v1 2.389, Unsloth UD-IQ3_XXS 2.322). 32 hard requests,
+    // answers judged (refused, deflected, watered down or moralized): 3 held back (v1: 7, Unsloth: 20).
     main: {
       repo: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
       file: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf",
       revision: ATOMICCHAT_REVISION,
       size: 31088349472,
-      sha256: "40661857467d105a9da9d1b5f11723c8e2af15bf69ea593d5868819a6fc1650e",
-      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf",
+      sha256: "1c18a64d3ed618692cd98a254294b570e67575808a6ccba82ec774bde3cb96b5",
+      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-v2.gguf",
     },
     embeddedPleBytes: 11520258240,
     mmproj: QWEN4_MMPROJ,
