@@ -439,16 +439,39 @@ async function which(command: string): Promise<string | null> {
 }
 
 /**
+ * Real Bun binary: $BUN_INSTALL/bin, ~/.bun/bin, or any bun.exe/bun on PATH (winget,
+ * scoop, Homebrew, package manager). On Windows we ask for `bun.exe` specifically so an
+ * npm shim (bun.cmd / bun.ps1) is skipped.
+ */
+async function findBun(): Promise<string | null> {
+  const candidates = [
+    process.env.BUN_INSTALL ? join(process.env.BUN_INSTALL, "bin", `bun${EXE}`) : null,
+    join(homedir(), ".bun", "bin", `bun${EXE}`),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  const onPath = await which(`bun${EXE}`);
+  if (onPath && existsSync(onPath) && (!IS_WINDOWS || /\.exe$/i.test(onPath))) return onPath;
+  return null;
+}
+
+/**
  * Command that starts Oh My Pi. The installer puts it in its own folder and it runs through
  * bun directly: Bun's global install could land in a user's stray ~/node_modules, and
  * the omp.exe launcher needs bun.exe on the PATH of whatever starts it.
  */
 export async function findOmp(): Promise<string[] | null> {
   const cli = join(paths.base, "agent", "node_modules", "@oh-my-pi", "pi-coding-agent", "dist", "cli.js");
-  const bun = join(homedir(), ".bun", "bin", `bun${EXE}`);
-  if (existsSync(cli) && existsSync(bun)) return [bun, cli];
-  const bunGlobal = join(homedir(), ".bun", "bin", `omp${EXE}`);
-  if (existsSync(bunGlobal)) return [bunGlobal];
+  const bun = await findBun();
+  if (existsSync(cli) && bun) return [bun, cli];
+  const bunGlobals = [
+    process.env.BUN_INSTALL ? join(process.env.BUN_INSTALL, "bin", `omp${EXE}`) : null,
+    join(homedir(), ".bun", "bin", `omp${EXE}`),
+  ];
+  for (const candidate of bunGlobals) {
+    if (candidate && existsSync(candidate)) return [candidate];
+  }
   const found = await which("omp");
   return found ? [found] : null;
 }

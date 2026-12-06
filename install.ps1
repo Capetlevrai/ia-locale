@@ -85,6 +85,88 @@ function Wait-Gateway([int]$seconds) {
   return $null
 }
 function Gb($bytes) { "{0:N1}" -f ($bytes / 1GB) }
+function Get-BunVersion([string]$exe) {
+  if (-not $exe -or -not (Test-Path $exe -PathType Leaf)) { return $null }
+  $raw = (Native { & $exe --version }).Trim()
+  if ($raw -match '^(\d+\.\d+\.\d+)') { return [version]$matches[1] }
+  return $null
+}
+function Find-Bun {
+  # Real bun.exe only (skip npm's bun.cmd / bun.ps1): BUN_INSTALL, default ~/.bun\bin,
+  # then any bun.exe on PATH (winget, scoop, chocolatey, custom folder).
+  $candidates = @()
+  if ($env:BUN_INSTALL) { $candidates += (Join-Path $env:BUN_INSTALL "bin\bun.exe") }
+  $candidates += (Join-Path $env:USERPROFILE ".bun\bin\bun.exe")
+  $pathDirs = @($env:Path, [Environment]::GetEnvironmentVariable("Path", "User"), [Environment]::GetEnvironmentVariable("Path", "Machine")) -join ";"
+  foreach ($dir in ($pathDirs -split ";")) {
+    $d = $dir.Trim().Trim('"')
+    if (-not $d) { continue }
+    try { $candidates += (Join-Path $d "bun.exe") } catch {}
+  }
+  $seen = @{}
+  foreach ($c in $candidates) {
+    try {
+      if (-not $c -or -not (Test-Path $c -PathType Leaf)) { continue }
+      $full = [IO.Path]::GetFullPath($c)
+    } catch { continue }
+    $key = $full.ToLowerInvariant()
+    if ($seen.ContainsKey($key)) { continue }
+    $seen[$key] = $true
+    if (Get-BunVersion $full) { return $full }
+  }
+  return $null
+}
+function Add-UserPath([string]$dir) {
+  try {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+    if (-not $key) { return }
+    try {
+      $raw = $key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+      $parts = @($raw -split ";" | Where-Object { $_ -ne "" })
+      $norm = $dir.TrimEnd("\")
+      if ($parts | Where-Object { $_.TrimEnd("\") -ieq $norm }) { return }
+      $newVal = if ($parts.Count -gt 0) { ($parts + $dir) -join ";" } else { $dir }
+      $kind = if ($newVal.Contains("%")) { [Microsoft.Win32.RegistryValueKind]::ExpandString } else { [Microsoft.Win32.RegistryValueKind]::String }
+      $key.SetValue("Path", $newVal, $kind)
+    } finally { $key.Dispose() }
+  } catch {}
+}
+function Install-Bun([string]$destBin) {
+  # Fetch the official release zip directly instead of piping bun.sh/install.ps1:
+  # avoids Expand-Archive/PSModulePath breakage, $HOME vs USERPROFILE mismatches,
+  # BUN_INSTALL redirections, and silent errors.
+  $arch = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" -ErrorAction SilentlyContinue).PROCESSOR_ARCHITECTURE
+  if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
+  $zipName = if ($arch -eq "ARM64") { "bun-windows-aarch64" } else { "bun-windows-x64" }
+  $url = "https://github.com/oven-sh/bun/releases/latest/download/$zipName.zip"
+  $zipPath = Join-Path $env:TEMP "$zipName.zip"
+  Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+  & curl.exe -L --fail --retry 5 --retry-all-errors --retry-delay 5 --progress-bar -o $zipPath $url
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $zipPath)) {
+    try {
+      Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -TimeoutSec 300
+    } catch {
+      Fail "Téléchargement de Bun impossible ($url) : $($_.Exception.Message)"
+    }
+  }
+  New-Item -ItemType Directory -Force $destBin | Out-Null
+  $destExe = Join-Path $destBin "bun.exe"
+  try {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+      $entry = $archive.Entries | Where-Object { $_.FullName -like "*/bun.exe" -or $_.FullName -eq "bun.exe" } | Select-Object -First 1
+      if (-not $entry) { throw "bun.exe introuvable dans l'archive téléchargée." }
+      [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destExe, $true)
+    } finally { $archive.Dispose() }
+  } catch {
+    Fail "Impossible d'extraire Bun dans $destBin : $($_.Exception.Message) (si un antivirus bloque bun.exe ou si Paseo est ouvert, vérifie la quarantaine et ferme Paseo)."
+  } finally {
+    Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+  }
+  Add-UserPath $destBin | Out-Null
+  return $destExe
+}
 
 # --- 1. Paseo ---------------------------------------------------------------
 Step 1 "Paseo"
@@ -263,24 +345,32 @@ if ($DataDir -ne $defaultHome) {
 
 # --- 4. Bun + Oh My Pi ------------------------------------------------------
 Step 4 "Agent Oh My Pi"
-$bunBin = Join-Path $env:USERPROFILE ".bun\bin"
-# The official bun.exe: another Bun (e.g. installed through npm, which only adds
-# bun.cmd/bun.ps1) is not something the plugin can launch Oh My Pi with.
-$bun = Join-Path $bunBin "bun.exe"
-if (-not (Test-Path $bun)) {
+$defaultBunBin = if ($env:BUN_INSTALL) { Join-Path $env:BUN_INSTALL "bin" } else { Join-Path $env:USERPROFILE ".bun\bin" }
+$bun = Find-Bun
+if (-not $bun) {
   Write-Host "  Installation de Bun (runtime de l'agent)..."
-  # Separate process: the official script must not inherit this script's error settings.
-  Native { powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://bun.sh/install.ps1 | iex" } | Out-Null
+  $bun = Install-Bun $defaultBunBin
 }
-if (-not (Test-Path $bun)) { Fail "Bun ne s'est pas installé dans $bunBin (https://bun.sh)." }
-$env:Path = "$bunBin;$env:Path"
-$bunVersion = [version](((Native { & $bun --version }).Trim() -split '[-+]')[0])
+$bunVersion = Get-BunVersion $bun
+if (-not $bunVersion) {
+  $out = (Native { & $bun --version }).Trim()
+  Fail "Bun s'est installé dans $bun mais ne démarre pas : $out (vérifie ton antivirus ou Visual C++ Redistributable)."
+}
 if ($bunVersion -lt $MinBun) {
   Write-Host "  Mise à jour de Bun $bunVersion -> $MinBun ou plus (requis par Oh My Pi)..."
   Native { & $bun upgrade } | Out-Null
-  $bunVersion = [version](((Native { & $bun --version }).Trim() -split '[-+]')[0])
-  if ($bunVersion -lt $MinBun) { Fail "Bun $bunVersion est trop ancien et n'a pas pu être mis à jour (bun upgrade)." }
+  $bunVersion = Get-BunVersion $bun
+  if (-not $bunVersion -or $bunVersion -lt $MinBun) {
+    # Package-managed Bun (winget, scoop...) may not self-upgrade: install official Bun in $defaultBunBin.
+    $bun = Install-Bun $defaultBunBin
+    $bunVersion = Get-BunVersion $bun
+    if (-not $bunVersion -or $bunVersion -lt $MinBun) {
+      Fail "Bun $bunVersion est trop ancien et n'a pas pu être mis à jour vers $MinBun ou plus."
+    }
+  }
 }
+$bunBin = Split-Path -Parent $bun
+$env:Path = "$bunBin;$env:Path"
 Ok "Bun $bunVersion"
 # Oh My Pi goes in its own folder, run by bun.exe directly (see findOmp in the plugin):
 # Bun's global install follows a stray ~/package.json, and its omp.exe launcher needs

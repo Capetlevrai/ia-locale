@@ -110,6 +110,33 @@ UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$SERVICE"
 BIN_DIR="$HOME/.local/bin"
 WRAPPER_MARK="# capet-local:omp-wrapper"
 [ "$ORCA" = 1 ] && [ "$MAC" = 1 ] && { echo "Le mode --orca n'existe que sous Linux pour l'instant (il s'appuie sur systemd)."; exit 1; }
+find_bun() {
+  local c
+  for c in "${BUN_INSTALL:+$BUN_INSTALL/bin/bun}" "$HOME/.bun/bin/bun" "$(command -v bun 2>/dev/null || true)"; do
+    [ -n "$c" ] && [ -x "$c" ] && { echo "$c"; return 0; }
+  done
+  return 1
+}
+install_bun() {
+  local dest_bin="$1" zip tmp
+  echo "  Installation de Bun (runtime de l'agent)..."
+  # Bun's own script needs unzip, often missing: fetch the release and unpack it ourselves.
+  if [ "$MAC" = 1 ]; then zip="bun-darwin-aarch64"
+  elif grep -q avx2 /proc/cpuinfo; then zip="bun-linux-x64"
+  else zip="bun-linux-x64-baseline"; fi
+  tmp="$(mktemp -d)"
+  curl -fL --retry 5 --progress-bar -o "$tmp/bun.zip" "https://github.com/oven-sh/bun/releases/latest/download/$zip.zip" || fail "Téléchargement de Bun impossible."
+  if have unzip; then unzip -q "$tmp/bun.zip" -d "$tmp"
+  elif have python3; then python3 -m zipfile -e "$tmp/bun.zip" "$tmp"
+  elif have bsdtar; then bsdtar -xf "$tmp/bun.zip" -C "$tmp"
+  else fail "Il faut unzip pour installer Bun (sudo apt install unzip)."; fi
+  mkdir -p "$dest_bin"
+  mv "$tmp/$zip/bun" "$dest_bin/bun" && chmod +x "$dest_bin/bun"
+  ln -sf bun "$dest_bin/bunx"
+  rm -rf "$tmp"
+  [ -x "$dest_bin/bun" ] || fail "Bun ne s'est pas installé dans $dest_bin (https://bun.sh)."
+}
+
 # --- Désinstallation ---------------------------------------------------------
 # Retire le plugin et l'agent « IA locale » de Paseo, puis le moteur, l'agent Oh My Pi, les
 # journaux et les modèles. Paseo, Bun et Node.js restent : ils servent à d'autres choses.
@@ -145,8 +172,9 @@ if [ "$UNINSTALL" = 1 ]; then
   CONFIG="$HOME/.paseo/config.json"
   if [ -n "$PASEO" ]; then "$PASEO" plugin remove "$PLUGIN_ID" >/dev/null 2>&1; ok "Plugin retiré de Paseo"; fi
   HELPER="$HERE/setup/install-helper.mjs"; [ -f "$HELPER" ] || HELPER="$HERE/install-helper.mjs"
-  if [ -f "$CONFIG" ] && [ -x "$HOME/.bun/bin/bun" ] && [ -f "$HELPER" ]; then
-    "$HOME/.bun/bin/bun" "$HELPER" remove-provider "$CONFIG" || warn "Configuration de Paseo non modifiée."
+  BUN_UNINSTALL="$(find_bun || true)"
+  if [ -f "$CONFIG" ] && [ -n "$BUN_UNINSTALL" ] && [ -f "$HELPER" ]; then
+    "$BUN_UNINSTALL" "$HELPER" remove-provider "$CONFIG" || warn "Configuration de Paseo non modifiée."
   fi
   rm -rf "$HOME/.paseo/plugin-settings/$PLUGIN_ID"
   [ -n "$PASEO" ] && "$PASEO" reload >/dev/null 2>&1
@@ -349,34 +377,27 @@ ok "Moteur et modèles dans $DATA_DIR ($FREE_GB Go libres)"
 
 # --- 4. Bun + Oh My Pi ------------------------------------------------------
 step 4 "Agent Oh My Pi"
-BUN_BIN="$HOME/.bun/bin"
-BUN="$BUN_BIN/bun"
-if [ ! -x "$BUN" ]; then
-  echo "  Installation de Bun (runtime de l'agent)..."
-  # Bun's own script needs unzip, often missing: fetch the release and unpack it ourselves.
-  if [ "$MAC" = 1 ]; then ZIP="bun-darwin-aarch64"
-  elif grep -q avx2 /proc/cpuinfo; then ZIP="bun-linux-x64"
-  else ZIP="bun-linux-x64-baseline"; fi
-  TMP="$(mktemp -d)"
-  curl -fL --retry 5 --progress-bar -o "$TMP/bun.zip" "https://github.com/oven-sh/bun/releases/latest/download/$ZIP.zip" || fail "Téléchargement de Bun impossible."
-  if have unzip; then unzip -q "$TMP/bun.zip" -d "$TMP"
-  elif have python3; then python3 -m zipfile -e "$TMP/bun.zip" "$TMP"
-  elif have bsdtar; then bsdtar -xf "$TMP/bun.zip" -C "$TMP"
-  else fail "Il faut unzip pour installer Bun (sudo apt install unzip)."; fi
-  mkdir -p "$BUN_BIN"
-  mv "$TMP/$ZIP/bun" "$BUN" && chmod +x "$BUN"
-  ln -sf bun "$BUN_BIN/bunx"
-  rm -rf "$TMP"
+DEFAULT_BUN_BIN="${BUN_INSTALL:-$HOME/.bun}/bin"
+BUN="$(find_bun || true)"
+if [ -z "$BUN" ]; then
+  install_bun "$DEFAULT_BUN_BIN"
+  BUN="$DEFAULT_BUN_BIN/bun"
 fi
-[ -x "$BUN" ] || fail "Bun ne s'est pas installé dans $BUN_BIN (https://bun.sh)."
-export PATH="$BUN_BIN:$PATH"
-BUN_VERSION="$("$BUN" --version | cut -d- -f1)"
+BUN_VERSION="$("$BUN" --version 2>/dev/null | cut -d- -f1)"
 if ! version_ge "$BUN_VERSION" "$MIN_BUN"; then
-  echo "  Mise à jour de Bun $BUN_VERSION -> $MIN_BUN ou plus (requis par Oh My Pi)..."
-  "$BUN" upgrade >/dev/null 2>&1
-  BUN_VERSION="$("$BUN" --version | cut -d- -f1)"
-  version_ge "$BUN_VERSION" "$MIN_BUN" || fail "Bun $BUN_VERSION est trop ancien et n'a pas pu être mis à jour (bun upgrade)."
+  echo "  Mise à jour de Bun ${BUN_VERSION:-inconnue} -> $MIN_BUN ou plus (requis par Oh My Pi)..."
+  "$BUN" upgrade >/dev/null 2>&1 || true
+  BUN_VERSION="$("$BUN" --version 2>/dev/null | cut -d- -f1)"
+  if ! version_ge "$BUN_VERSION" "$MIN_BUN"; then
+    # Package-managed Bun (Homebrew, distro...) may not self-upgrade: install official Bun in DEFAULT_BUN_BIN.
+    install_bun "$DEFAULT_BUN_BIN"
+    BUN="$DEFAULT_BUN_BIN/bun"
+    BUN_VERSION="$("$BUN" --version 2>/dev/null | cut -d- -f1)"
+    version_ge "$BUN_VERSION" "$MIN_BUN" || fail "Bun ${BUN_VERSION:-inconnue} est trop ancien et n'a pas pu être mis à jour vers $MIN_BUN ou plus."
+  fi
 fi
+BUN_BIN="$(dirname "$BUN")"
+export PATH="$BUN_BIN:$PATH"
 ok "Bun $BUN_VERSION"
 # Oh My Pi in its own folder, run by bun directly (see findOmp in the plugin).
 AGENT_DIR="$DATA_DIR/agent"
