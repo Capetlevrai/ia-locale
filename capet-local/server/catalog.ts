@@ -142,6 +142,19 @@ export const ROCM = {
   },
 };
 
+export interface MtpPatch {
+  /** Earlier HF revision whose weights can be patched in place. */
+  oldRevision: string;
+  /** Expected full-file SHA-256 of the earlier revision. */
+  oldSha256: string;
+  /** SHA-256 of just the earlier `blk.40.*` MTP byte range (fast detection). */
+  oldMtpSha256: string;
+  /** SHA-256 of just the updated `blk.40.*` MTP byte range. */
+  newMtpSha256: string;
+  /** Exact size (bytes) of the `blk.40.*` slice to download and write in place. */
+  patchBytes: number;
+}
+
 export interface HfFile {
   repo: string;
   file: string;
@@ -160,6 +173,12 @@ export interface HfFile {
    * frees the room the new one needs.
    */
   replaces?: string[];
+  /**
+   * Optional in-place MTP patch metadata (Unsloth's 2026-12-07 Qwen4 MTP update): lets users
+   * who already downloaded the earlier revision patch only `blk.40.*` (~0.5 GB) instead of
+   * re-downloading the full 17-20 GB GGUF.
+   */
+  mtpPatch?: MtpPatch;
 }
 
 export interface CatalogModel {
@@ -184,10 +203,14 @@ export interface CatalogModel {
    */
   embeddedPleBytes?: number;
   mmproj?: HfFile;
+  /** Optional LoRA adapter applied via `--lora-scaled` (e.g. AtomicChat 102 MB uncensored LoRA on Mac 24 GB). */
+  lora?: HfFile & { scale: number };
   /** DFlash draft model. DFlash and vision cannot run together. */
   dflash?: HfFile & { draftMax: number };
+  /** Only shown on Apple Silicon Macs (unified memory profiles like Mac 24 GB UD-IQ2_S). */
+  appleOnly?: boolean;
   mtp: boolean;
-  /** Speculative MTP draft depth (--spec-draft-n-max). Defaults to 3; Qwen4 runs fastest at 2. */
+  /** Speculative MTP draft depth (--spec-draft-n-max). Defaults to 3; Qwen4 runs best at 2 (hybrid profiles lose speed at 3). */
   mtpDraftMax?: number;
   /** VRAM (GB) for the full model + vision + a comfortable context. */
   recommendedVramGb: number;
@@ -287,8 +310,13 @@ const QWEN_COMPAT = {
 
 const QWEN_SAMPLING = { temp: 1.0, topP: 0.95, topK: 20, minP: 0.0 };
 
-/** Unsloth's Qwen4-35B-A3B repo, pinned so sizes and SHA-256 hashes stay exact. */
-const QWEN4_REVISION = "85a51187d937d87d799be9a10fa30732ee31432c";
+/**
+ * Unsloth's Qwen4-35B-A3B repo, pinned so sizes and SHA-256 hashes stay exact.
+ * 2026-12-07 (`252c8a4e`): official Qwen4 MTP weights update in shard 1 (+19.1% on RTX 4090
+ * 24 GB UD-IQ4_XS, +8.5% on 16 GB hybrid UD-IQ3_XXS; same file size, bit-identical greedy output).
+ */
+const QWEN4_REVISION = "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c";
+const QWEN4_OLD_REVISION = "85a51187d937d87d799be9a10fa30732ee31432c";
 
 /** Shared IQ4_NL per-layer n-gram table (Engram) for all Qwen4 quants up to UD-Q4_K_XL. Stays on SSD. */
 const QWEN4_ENGRAM: HfFile = {
@@ -315,8 +343,40 @@ const QWEN4_IQ3_MAIN: HfFile = {
   file: "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
   revision: QWEN4_REVISION,
   size: 17214963808,
-  sha256: "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
+  sha256: "baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30",
   localName: "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+  mtpPatch: {
+    oldRevision: QWEN4_OLD_REVISION,
+    oldSha256: "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
+    oldMtpSha256: "35a583b04929ae0253ff7113f54b549501ca3e5db11304f2fccf1f5de0cdcb2b",
+    newMtpSha256: "05cb20f2a2d2b78535ddf8fdd2a3463feb179c9904f117d1584dd90516bfad7f",
+    patchBytes: 486792192,
+  },
+};
+
+/** Shared UD-IQ2_S weights (13.06 GiB) used only on 24 GB Apple Silicon Macs (unified memory). */
+const QWEN4_IQ2_MAIN: HfFile = {
+  repo: "unsloth/Qwen4-35B-A3B-GGUF",
+  file: "UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
+  revision: QWEN4_REVISION,
+  size: 14020075616,
+  sha256: "b3564a9210e118b22a3062d741ab28a8e1038f6a94ae9b8e0ae3217cb368f8c4",
+  localName: "Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
+};
+
+/**
+ * AtomicChat's 102 MB uncensored LoRA (scale 1.8). Used only on Mac 24 GB where the 31-35 GB
+ * monolithic GGUFs don't fit in Metal unified memory (~52 tok/s on M6 24 GB, 0 refusals).
+ * Not used on NVIDIA/PC: measured -57% speed on RTX 4090 (73 vs 128 tok/s for monolithic AD-IQ4_XS).
+ */
+const ATOMICCHAT_LORA: HfFile & { scale: number } = {
+  repo: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+  file: "Qwen4-35B-A3B-Uncensored-LoRA.gguf",
+  revision: "4bcd4fe6e84c725270e24ef55865bbda0b0db246",
+  size: 107287392,
+  sha256: "d9f44af775ba702c6f4ca89febedff25b2823865fab25c85a33622df9ffc9042",
+  localName: "Qwen4-35B-A3B-Uncensored-LoRA-1.8.gguf",
+  scale: 1.8,
 };
 
 /**
@@ -347,8 +407,15 @@ export const MODELS: CatalogModel[] = [
       file: "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
       revision: QWEN4_REVISION,
       size: 20516282464,
-      sha256: "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c",
+      sha256: "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
       localName: "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+      mtpPatch: {
+        oldRevision: QWEN4_OLD_REVISION,
+        oldSha256: "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c",
+        oldMtpSha256: "0685463a1d6f8f93db4f2f6773c0e0d55cc2e73bdcc1c2b233bef557f0540dbb",
+        newMtpSha256: "ff6c85ba40005156864b4a4524042eef7cde970bc0b577ac1d48bbb6a6430948",
+        patchBytes: 593886208,
+      },
     },
     ple: QWEN4_ENGRAM,
     mmproj: QWEN4_MMPROJ,
@@ -357,9 +424,9 @@ export const MODELS: CatalogModel[] = [
     moe: true,
     recommendedVramGb: 23,
     minVramGb: 18,
-    // Measured 2026-12-04 on RTX 4090 (llama.cpp b12977, 64K ctx, q8_0 + MTP):
+    // Measured 2026-12-08 on RTX 4090 (llama.cpp b12977, 64K ctx, q8_0 + updated MTP d2, 4 prompts greedy):
+    // 144.6 -> 172.2 tok/s (+19.1%, 69.5% acceptance vs 57.8% before, 0.59 GB in-place patch).
     // 680 MiB KV + 170 MiB indexer + 68 MiB MTP KV + 17 MiB MTP indexer = 935 MiB (14.6 KiB/tok).
-    // Speed: 185-190 tok/s full GPU, 162-176 tok/s with 2-layer fit offload, 92-104 tok/s at 16 GB budget.
     kvKiBPerToken: 15,
     sampling: QWEN_SAMPLING,
     ompCompat: QWEN_COMPAT,
@@ -370,9 +437,10 @@ export const MODELS: CatalogModel[] = [
     label: "Qwen4 35B-A3B — 12 et 16 Go",
     technical: "Unsloth · Qwen4 35B-A3B (MoE + Engram SSD) · UD-IQ3_XXS",
     description: "Hybride VRAM + RAM (64K de contexte, qualité 3-bit propre dès le 1er jet) : 32 Go de RAM conseillés sur 12 Go ; la table Engram (10,7 Go) reste sur le SSD.",
-    // Measured 2026-12-04 on RTX 4090 (b12977, MTP depth 2, 64K ctx):
-    // 16 GB sim: 99.6 tok/s decode, 1226 tok/s prompt, 13/42 layers overflowing, Tetris first-shot clean.
-    // 12 GB sim: 77.4 tok/s decode (same speed as UD-IQ2_S thanks to 66.2% MTP), 23/42 overflowing, Breakout first-shot clean (8 turns vs 61 for IQ2_S).
+    // Measured 2026-12-08 on RTX 4090 (b12977, updated MTP depth 2, 64K ctx, 4 prompts greedy):
+    // 16 GB sim: 97.2 -> 105.5 tok/s (+8.5%, 65.7% acc; depth 3 drops to 97.8 on hybrid).
+    // Full GPU: 180.3 -> 194.4 tok/s d2 / 196.3 tok/s d3 (+8.9%, +35.7% vs no MTP).
+    // 12 GB sim (2026-12-04): 77.4 tok/s decode, 23/42 overflowing, Breakout first-shot clean (8 turns vs 61 for IQ2_S).
     main: QWEN4_IQ3_MAIN,
     ple: QWEN4_ENGRAM,
     mmproj: QWEN4_MMPROJ,
@@ -453,6 +521,26 @@ export const MODELS: CatalogModel[] = [
     sampling: QWEN_SAMPLING,
     ompCompat: QWEN_COMPAT,
     reasoningEfforts: ["low", "medium", "xhigh"],
+  },
+  {
+    id: "qwen4-35b-a3b-mac24",
+    label: "Qwen4 35B-A3B — Mac 24 Go (texte seul)",
+    technical: "Unsloth · Qwen4 35B-A3B (MoE + Engram SSD) · UD-IQ2_S · sans vision",
+    description: "Profil rapide pour Mac 24 Go (mémoire unifiée) : 64K de contexte, vision coupée pour tenir tout sur le GPU (~57 tok/s sur Mac mini M6 24 Go). 2-bit : un peu moins précis que Swift 1.5 sur les tâches très complexes.",
+    // Measured 2026-12-08 by tester on Mac mini M6 24 GB (~17.8 GiB Metal):
+    // 42/42 GPU, 57 tok/s median write (47-60), 566-595 tok/s prompt, 64K ctx, 14s cold load.
+    main: QWEN4_IQ2_MAIN,
+    ple: QWEN4_ENGRAM,
+    appleOnly: true,
+    mtp: true,
+    mtpDraftMax: 2,
+    moe: true,
+    recommendedVramGb: 16,
+    minVramGb: 15,
+    kvKiBPerToken: 15,
+    sampling: QWEN_SAMPLING,
+    ompCompat: QWEN_COMPAT,
+    reasoningEfforts: ["low", "high", "xhigh"],
   },
   // --- Uncensored (abliterated) models. Last in the list: never the recommended one. ---
   {
@@ -538,6 +626,26 @@ export const MODELS: CatalogModel[] = [
     sampling: QWEN_SAMPLING,
     ompCompat: QWEN_COMPAT,
     reasoningEfforts: ["low", "medium", "xhigh"],
+  },
+  {
+    id: "qwen4-35b-a3b-mac24-uncensored",
+    label: "Qwen4 35B-A3B non censuré — Mac 24 Go",
+    technical: "Unsloth UD-IQ2_S + LoRA AtomicChat 1.8 (102 Mo) · sans vision",
+    description: "Répond aussi aux demandes que les autres modèles refusent. Partage les poids de Qwen4 Mac 24 Go (+102 Mo seulement, ~52 tok/s sur M6 24 Go).",
+    // Measured 2026-12-08 by tester on Mac mini M6 24 GB: ~52 tok/s write, 375 tok/s read, 0 refusals.
+    main: QWEN4_IQ2_MAIN,
+    ple: QWEN4_ENGRAM,
+    lora: ATOMICCHAT_LORA,
+    appleOnly: true,
+    mtp: true,
+    mtpDraftMax: 2,
+    moe: true,
+    recommendedVramGb: 16,
+    minVramGb: 15,
+    kvKiBPerToken: 15,
+    sampling: QWEN_SAMPLING,
+    ompCompat: QWEN_COMPAT,
+    reasoningEfforts: ["low", "high", "xhigh"],
   },
 ];
 

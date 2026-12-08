@@ -33,9 +33,13 @@ Les modèles proposés
   profil 8 et 10 Go fixe le contexte à 32K et garde la vision sur le processeur (32 Go de
   RAM requis).
 - Swift 1.5 (24 Go ou 16 Go) : modèle dense très précis (affinage de Qwen3.8 27B),
-  conseillé sur les Mac 24 à 32 Go.
+  conseillé par défaut sur les Mac 24 à 32 Go (avec vision).
+- Qwen4 35B-A3B — Mac 24 Go (texte seul, UD-IQ2_S + Engram SSD) : profil dédié aux Mac
+  Apple Silicon 24 Go pour tourner 100 % sur le GPU en 64K sans vision (~57 tok/s mesurés
+  sur Mac mini M6 24 Go). Une version non censurée partage les mêmes poids en ajoutant
+  uniquement le LoRA AtomicChat (102 Mo, ~52 tok/s).
 - Versions non censurées (Qwen4 35B-A3B 16 et 24 Go, Qwen4 35B-A3B 12 Go avec 32 Go de
-  RAM, Swift 1.5 16 Go) : mêmes modèles, modifiés pour répondre aussi aux demandes que les
+  RAM, Qwen4 Mac 24 Go LoRA, Swift 1.5 16 Go) : mêmes modèles, modifiés pour répondre aussi aux demandes que les
   autres refusent. Jamais conseillées par défaut : à choisir soi-même dans IA locale. Tu es
   responsable de l'usage que tu en fais.
 Le plugin marque « Recommandé pour ta carte » celui qu'il te conseille.

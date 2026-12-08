@@ -18,6 +18,7 @@ import {
 import { localSettings, LocalSettingsSchema, type Backend, type LocalSettings } from "./shared/settings";
 import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ROCM, RUNTIME, type CatalogModel, type HfFile, type RuntimeVariant } from "./server/catalog";
 import { cancelJob, diskFree, diskSpaceProblem, hfUrl, isRunning, jobProgress, startJob } from "./server/download";
+import { cancelMtpPatch, isMtpPatchRunning, mtpPatchProgress, probeMtpState, startMtpPatchJob } from "./server/mtp-graft";
 import * as engine from "./server/engine";
 import { callsInFlight, gatewayError, recentCalls, startGateway, stopGateway } from "./server/gateway";
 import * as stats from "./server/stats";
@@ -144,16 +145,24 @@ export default function contribute(server: PluginServerContext) {
     return (
       existsSync(engine.modelPath(model.main.localName)) &&
       (!model.ple || existsSync(engine.modelPath(model.ple.localName))) &&
-      (!model.mmproj || existsSync(engine.modelPath(model.mmproj.localName)))
+      (!model.mmproj || existsSync(engine.modelPath(model.mmproj.localName))) &&
+      (!model.lora || existsSync(engine.modelPath(model.lora.localName)))
     );
   }
 
   /**
-   * Files that go when `model` is deleted: its weights (two catalog entries can be the same
-   * file with other settings: both go), its DFlash draft, and its vision projector / Engram
-   * table unless another downloaded model still uses them.
+   * Files that go when `model` is deleted:
+   * - A LoRA-only variant (e.g. Mac 24 Go uncensored) shares `main` + `ple` with the base
+   *   model: deleting it removes only its LoRA file (102 Mo), leaving the base weights intact.
+   * - Otherwise: its weights, its DFlash draft, and its vision projector / Engram table
+   *   unless another downloaded model still uses them.
    */
   function filesToDelete(model: CatalogModel): string[] {
+    if (model.lora) {
+      return [engine.modelPath(model.lora.localName), `${engine.modelPath(model.lora.localName)}.part`].filter((file) =>
+        existsSync(file),
+      );
+    }
     const names = [model.main.localName, ...(model.dflash ? [model.dflash.localName] : [])];
     const otherActive = (other: CatalogModel) =>
       other.main.localName !== model.main.localName &&
@@ -167,6 +176,28 @@ export default function contribute(server: PluginServerContext) {
     const stillNeeded = !!projector && MODELS.some((other) => other.mmproj?.localName === projector && otherActive(other));
     if (projector && !stillNeeded) names.push(projector);
     return names.flatMap((name) => [engine.modelPath(name), `${engine.modelPath(name)}.part`]).filter((file) => existsSync(file));
+  }
+
+  function startModelMtpPatch(model: CatalogModel): { ok: boolean; message?: string } {
+    const patch = model.main.mtpPatch;
+    if (!patch) return { ok: false, message: "Aucune mise à jour MTP disponible pour ce modèle." };
+    const dest = engine.modelPath(model.main.localName);
+    if (!existsSync(dest)) return { ok: false, message: `${model.label} n'est pas téléchargé.` };
+    const free = diskFree(paths.models);
+    const needed = patch.patchBytes + 512 * 1024 * 1024;
+    if (free !== null && free < needed) {
+      return {
+        ok: false,
+        message: `Pas assez de place pour le patch MTP (${(needed / 1024 ** 3).toFixed(1).replace(".", ",")} Go temporaires requis).`,
+      };
+    }
+    void startMtpPatchJob(`mtp:${model.id}`, `Patch MTP · ${model.label}`, model.main, dest, async () => {
+      if (engine.currentPlan()?.model.main.localName === model.main.localName) {
+        await engine.stop();
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    });
+    return { ok: true };
   }
 
   /**
@@ -410,10 +441,20 @@ export default function contribute(server: PluginServerContext) {
     // The installer registers the provider itself: no Paseo client exists before the app opens.
     if (method === "GET" && path === "provider") return { id: PROVIDER_ID, entry: await providerEntry() };
     if (method === "POST" && path === "download-model") {
-      const { modelId, part = "model" } = body as { modelId?: string; part?: "model" | "dflash" };
+      const { modelId, part = "model" } = body as { modelId?: string; part?: "model" | "dflash" | "mtp" };
       const model = findModel(modelId ?? null);
       if (!model) throw new Error(`Modèle inconnu : ${modelId}`);
-      const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : [model.main, ...(model.ple ? [model.ple] : []), ...(model.mmproj ? [model.mmproj] : [])];
+      if (part === "mtp") {
+        const res = startModelMtpPatch(model);
+        if (!res.ok) throw new Error(res.message ?? "Patch MTP impossible");
+        return { started: true, files: [model.main.localName] };
+      }
+      const files =
+        part === "dflash"
+          ? model.dflash
+            ? [model.dflash]
+            : []
+          : [model.main, ...(model.ple ? [model.ple] : []), ...(model.mmproj ? [model.mmproj] : []), ...(model.lora ? [model.lora] : [])];
       dropReplaced(files);
       void startJob(
         `${part}:${model.id}`,
@@ -550,17 +591,16 @@ export default function contribute(server: PluginServerContext) {
     const ramGb = Math.round(totalmem() / 1024 ** 3);
     const ramOk = (m: CatalogModel) => !m.minRamGb || ramGb >= m.minRamGb;
     // Apple Silicon uses unified memory: moving MoE experts "to the CPU" frees nothing,
-    // so only recommend a model whose weights + projector + ~2 GiB headroom fit in Metal VRAM.
-    const fitsRecommended = (m: CatalogModel) => {
-      if (vramGb < m.recommendedVramGb || !ramOk(m)) return false;
-      if (card?.vendor === "apple" && m.moe) {
-        const gpuMain = Math.max(0, m.main.size - (m.embeddedPleBytes ?? 0));
-        const neededMiB = Math.ceil((gpuMain + (m.mmproj?.size ?? 0)) / (1024 * 1024)) + 2048;
-        return card.vramTotalMiB >= neededMiB;
-      }
-      return true;
+    // so a MoE model only fits when weights + projector + LoRA + ~2 GiB headroom fit in Metal VRAM.
+    const appleUnifiedFits = (m: CatalogModel): boolean => {
+      if (card?.vendor !== "apple" || !m.moe) return true;
+      const gpuMain = Math.max(0, m.main.size - (m.embeddedPleBytes ?? 0));
+      const neededMiB = Math.ceil((gpuMain + (m.mmproj?.size ?? 0) + (m.lora?.size ?? 0)) / (1024 * 1024)) + 2048;
+      return card.vramTotalMiB >= neededMiB;
     };
-    const recommendedModel = MODELS.find(fitsRecommended);
+    const visibleModels = MODELS.filter((m) => !m.appleOnly || card?.vendor === "apple" || values.modelId === m.id || modelInstalled(m));
+    const fitsRecommended = (m: CatalogModel) => vramGb >= m.recommendedVramGb && ramOk(m) && appleUnifiedFits(m);
+    const recommendedModel = visibleModels.find(fitsRecommended);
     const dflash = values.speculative === "dflash";
     // VRAM maths: a projector on the CPU costs none.
     const vision = (m: CatalogModel) =>
@@ -603,32 +643,38 @@ export default function contribute(server: PluginServerContext) {
       },
       omp: { installed: !!ompInfo.command, version: ompInfo.version },
       node: npx,
-      models: MODELS.map((m) => {
+      models: visibleModels.map((m) => {
         // Catalog order is quality order: recommend only the first model that fits comfortably.
         const hasRam = ramOk(m);
-        const tier: ModelTier = !hasRam
-          ? "too_big"
-          : vramGb >= m.recommendedVramGb
-            ? m === recommendedModel
-              ? "recommended"
-              : "compatible"
-            : vramGb >= m.minVramGb
-              ? "tight"
-              : "too_big";
+        const fitsUnified = appleUnifiedFits(m);
+        const tier: ModelTier =
+          !hasRam || !fitsUnified
+            ? "too_big"
+            : vramGb >= m.recommendedVramGb
+              ? m === recommendedModel
+                ? "recommended"
+                : "compatible"
+              : vramGb >= m.minVramGb
+                ? "tight"
+                : "too_big";
+        const installed = modelInstalled(m);
+        const mtpState = installed && m.main.mtpPatch ? probeMtpState(m.main, engine.modelPath(m.main.localName)) : "unknown";
         return {
           id: m.id,
           label: m.label,
           technical: m.technical,
           repo: m.main.repo,
           description: m.description,
-          sizeBytes: m.main.size + (m.ple?.size ?? 0) + (m.mmproj?.size ?? 0),
+          sizeBytes: m.main.size + (m.ple?.size ?? 0) + (m.mmproj?.size ?? 0) + (m.lora?.size ?? 0),
           tier,
           ramTooLow: !hasRam,
-          installed: modelInstalled(m),
+          installed,
           download: jobProgress(`model:${m.id}`),
           features: { mtp: m.mtp, dflash: !!m.dflash, vision: !!m.mmproj, forceVisionOnCpu: !!m.forceVisionOnCpu },
           dflashInstalled: !!m.dflash && existsSync(engine.modelPath(m.dflash.localName)),
           dflashDownload: jobProgress(`dflash:${m.id}`),
+          mtpUpdateBytes: mtpState === "old" && m.main.mtpPatch ? m.main.mtpPatch.patchBytes : null,
+          mtpUpdate: mtpPatchProgress(`mtp:${m.id}`),
           minBudgetMiB: engine.minBudgetMiB(m, vision(m), dflash && !!m.dflash),
           comfortBudgetGb: comfortBudgetGb(m),
           freesBytes: filesToDelete(m).reduce((sum, file) => sum + statSync(file).size, 0),
@@ -664,11 +710,17 @@ export default function contribute(server: PluginServerContext) {
   server.handle(downloadModelRpc, ({ modelId, part }) => {
     const model = findModel(modelId);
     if (!model) return { ok: false, message: "Modèle inconnu" };
+    if (part === "mtp") return startModelMtpPatch(model);
     const ramGb = Math.round(totalmem() / 1024 ** 3);
     if (model.minRamGb && ramGb < model.minRamGb) {
       return { ok: false, message: `${model.label} demande au moins 32 Go de RAM (${ramGb} Go détectés sur ce PC).` };
     }
-    const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : [model.main, ...(model.ple ? [model.ple] : []), ...(model.mmproj ? [model.mmproj] : [])];
+    const files =
+      part === "dflash"
+        ? model.dflash
+          ? [model.dflash]
+          : []
+        : [model.main, ...(model.ple ? [model.ple] : []), ...(model.mmproj ? [model.mmproj] : []), ...(model.lora ? [model.lora] : [])];
     if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
     dropReplaced(files);
     const wanted = files.map((f) => ({ url: hfUrl(f), dest: engine.modelPath(f.localName), size: f.size, sha256: f.sha256 }));
@@ -684,13 +736,17 @@ export default function contribute(server: PluginServerContext) {
     if (!model) return { ok: false, message: "Modèle inconnu" };
     const { values } = await readSettings();
     const chosen = findModel(values.modelId);
-    // Same weights file as the chosen or loaded model (an entry with other settings): in use.
-    const sameFile = (other: CatalogModel | null | undefined) => !!other && other.main.localName === model.main.localName;
-    if (sameFile(chosen)) return { ok: false, message: `${model.label} est le modèle choisi : choisis-en un autre avant de le supprimer.` };
-    if (engine.engineStatus().state !== "stopped" && sameFile(engine.currentPlan()?.model)) {
+    // A LoRA-only entry only deletes its own LoRA file, so only block if that exact entry is active.
+    // A base entry deletes `main`, so block if any active entry uses that same `main`.
+    const conflicts = (other: CatalogModel | null | undefined) =>
+      !!other && (model.lora ? other.id === model.id : other.main.localName === model.main.localName);
+    if (conflicts(chosen)) return { ok: false, message: `${model.label} est le modèle choisi : choisis-en un autre avant de le supprimer.` };
+    if (engine.engineStatus().state !== "stopped" && conflicts(engine.currentPlan()?.model)) {
       return { ok: false, message: `${model.label} est chargé sur la carte : arrête-le ou charge un autre modèle d'abord.` };
     }
-    if (isRunning(`model:${model.id}`)) return { ok: false, message: "Téléchargement en cours : annule-le d'abord." };
+    if (isRunning(`model:${model.id}`) || isMtpPatchRunning(`mtp:${model.id}`)) {
+      return { ok: false, message: "Téléchargement en cours : annule-le d'abord." };
+    }
     let freed = 0;
     try {
       for (const file of filesToDelete(model)) {
@@ -707,6 +763,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(cancelDownloadRpc, ({ modelId }) => {
     cancelJob(`model:${modelId}`);
     cancelJob(`dflash:${modelId}`);
+    cancelMtpPatch(`mtp:${modelId}`);
     return { ok: true };
   });
 

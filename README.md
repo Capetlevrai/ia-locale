@@ -42,7 +42,7 @@ complémentaires » puis « Exécuter quand même ».
 | Linux | NVIDIA | testé (Ubuntu 24.04) |
 | Windows | AMD, Intel Arc | expérimental |
 | Linux | AMD | testé (Arch Linux, RX 9070 XT, Vulkan ; ROCm en option) |
-| macOS | Apple M1 et plus récents | expérimental, à tester |
+| macOS | Apple M1 et plus récents | expérimental (testé sur Mac mini M6 24 Go : 57 tok/s) |
 
 Détails, modèles proposés et dépannage : [LISEZMOI.txt](LISEZMOI.txt).
 
@@ -70,6 +70,15 @@ lecture ; même réglage chargé par Paseo : 2 299 en lecture, 92,4 en écriture
 Ces chiffres viennent d'une seule carte et d'une seule configuration. Entre Vulkan et ROCm, le
 plus rapide dépend du modèle de Radeon, du pilote et du système : essaie les deux (page IA
 locale, « Moteur ») et garde celui qui va le plus vite chez toi.
+
+### Vitesse mesurée : mise à jour MTP Qwen4 (7 déc. 2026) et Mac mini M6 24 Go
+
+- **RTX 4090 (Windows, CUDA, llama.cpp b12977, 64K + vision, 4 prompts greedy)** : la mise à jour officielle des poids MTP d'Unsloth (`252c8a4e`) accélère tous les profils Qwen4 sans changer un seul token généré :
+  - **24 Go (`UD-IQ4_XS`, réglages auto du plugin)** : 144,6 → **172,2 tok/s** (**+19,1 %**, acceptation 57,8 % → 69,5 %).
+  - **16 Go hybride (`UD-IQ3_XXS`, ~13 couches CPU)** : 97,2 → **105,5 tok/s** (**+8,5 %**, +11,3 % vs sans MTP ; `draft=2` reste optimal en hybride).
+  - **100 % GPU pur (`UD-IQ3_XXS`, 0 couche CPU)** : 180,3 → **194,4 tok/s** en `d2` (**+7,8 %**) et **196,3 tok/s** en `d3` (**+8,9 %**, +35,7 % vs sans MTP).
+  - Pour les modèles Qwen4 déjà téléchargés, le plugin (0.3.20+) applique le patch **sur place** (~0,5–0,6 Go téléchargés avec vérification SHA-256) sans retélécharger les 17–20 Go.
+- **Mac mini M6 24 Go (macOS, Metal, mémoire unifiée ~17,8 Go GPU)** : retour terrain avec le nouveau profil dédié **Qwen4 35B-A3B — Mac 24 Go (`UD-IQ2_S`, 13,1 Go + Engram SSD, texte seul sans vision, `-ngl 99 --fit off -c 65536`)** : **57 tok/s** en médiane en écriture (47–60), **566–595 tok/s** en lecture, 42/42 couches GPU, 14 s à froid. Avec le **LoRA non censuré AtomicChat (102 Mo, scale 1,8)** posé sur les mêmes poids : **52 tok/s** en écriture, 375 tok/s en lecture, 0 refus.
 
 ## Au quotidien
 

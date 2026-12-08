@@ -221,20 +221,43 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
               />
             );
           }
+          const mtpRunning = m.mtpUpdate?.state === "running";
+          const showMtpUpdate = !!m.mtpUpdateBytes || mtpRunning || m.mtpUpdate?.state === "error";
           return (
-            <SettingsAction
-              key={m.id}
-              label={active ? `✓ ${m.label}` : m.label}
-              hint={loaded?.id === m.id && s.engine.state === "ready" ? `${hint}
-● Chargé sur la carte` : hint}
-              actionLabel={active ? "Choisi" : "Utiliser"}
-              disabled={active}
-              onPress={() => {
-                const { patch, raisedTo } = settingsForModel(values, m);
-                save(patch);
-                if (raisedTo !== null) toast.show(budgetRaisedText(m.label, values.vramBudgetGb, raisedTo), { variant: "info", durationMs: 8000 });
-              }}
-            />
+            <View key={m.id} style={{ gap: 8 }}>
+              <SettingsAction
+                label={active ? `✓ ${m.label}` : m.label}
+                hint={
+                  loaded?.id === m.id && s.engine.state === "ready"
+                    ? `${hint}\n● Chargé sur la carte`
+                    : hint
+                }
+                actionLabel={active ? "Choisi" : "Utiliser"}
+                disabled={active}
+                onPress={() => {
+                  const { patch, raisedTo } = settingsForModel(values, m);
+                  save(patch);
+                  if (raisedTo !== null) toast.show(budgetRaisedText(m.label, values.vramBudgetGb, raisedTo), { variant: "info", durationMs: 8000 });
+                }}
+              />
+              {showMtpUpdate && (
+                <SettingsAction
+                  label={`Mise à jour MTP · ${m.label}`}
+                  hint={
+                    progressText(m.mtpUpdate ?? null) ??
+                    `+9 à +19 % de vitesse gratuite (même qualité) · patch rapide de ${gb(m.mtpUpdateBytes ?? 0)} sur place sans retélécharger le modèle.`
+                  }
+                  error={m.mtpUpdate?.state === "error" ? m.mtpUpdate.error : null}
+                  actionLabel={mtpRunning ? "Annuler" : "Mettre à jour"}
+                  onPress={() => {
+                    if (mtpRunning) return cancel.mutate({ modelId: m.id });
+                    void download.mutateAsync({ modelId: m.id, part: "mtp" }).then((result) => {
+                      if (!result.ok && result.message) toast.error(result.message);
+                    });
+                  }}
+                />
+              )}
+            </View>
           );
         })}
         {(() => {

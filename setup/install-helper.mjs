@@ -146,6 +146,43 @@ async function modelStep(paseoSetup, settingsFile) {
   process.stdout.write("\n");
   ok("Modèle téléchargé");
 
+  // Existing Unsloth Qwen4 file with earlier MTP: patch blk.40.* in place (~0.5 GB) instead of re-downloading.
+  await sleep(2000);
+  const mtpCheck = (await status())?.models.find((x) => x.id === model.id);
+  if (mtpCheck?.mtpUpdateBytes > 0) {
+    console.log(`  Mise à jour MTP disponible (${gb(mtpCheck.mtpUpdateBytes)} Go sur place, +9 à +19 % de vitesse)...`);
+    let mtpTries = 0;
+    for (;;) {
+      const m = (await status())?.models.find((x) => x.id === model.id);
+      if (!m?.mtpUpdateBytes && m?.mtpUpdate?.state !== "running") {
+        process.stdout.write("\n");
+        if (m?.mtpUpdate?.state === "error") warn(`Patch MTP ignoré : ${m.mtpUpdate.error}`);
+        else ok("MTP mis à jour sur place");
+        break;
+      }
+      if (!m?.mtpUpdate || m.mtpUpdate.state !== "running") {
+        if (mtpTries >= 2) {
+          process.stdout.write("\n");
+          warn(`Patch MTP ignoré : ${m?.mtpUpdate?.error ?? "erreur inconnue"}`);
+          break;
+        }
+        mtpTries++;
+        try {
+          await api("POST", "download-model", { modelId: model.id, part: "mtp" });
+        } catch (error) {
+          warn(`Patch MTP ignoré : ${error.message}`);
+          break;
+        }
+        await sleep(2000);
+        continue;
+      }
+      const d = m.mtpUpdate;
+      const pct = d.total > 0 ? Math.floor((100 * d.done) / d.total) : 0;
+      process.stdout.write(`\r  Patch MTP : ${gb(d.done)} / ${gb(d.total)} Go (${pct} %)   `);
+      await sleep(2000);
+    }
+  }
+
   console.log("  Chargement du modèle (une à deux minutes)...");
   let e;
   try {

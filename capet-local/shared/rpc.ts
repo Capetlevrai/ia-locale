@@ -61,6 +61,9 @@ export interface ModelStatus {
   freesBytes: number;
   dflashInstalled: boolean;
   dflashDownload: Progress | null;
+  /** Non-null when an installed GGUF has an older built-in MTP that can be patched in place. */
+  mtpUpdateBytes?: number | null;
+  mtpUpdate?: Progress | null;
 }
 
 export interface McpStatus {
@@ -170,7 +173,7 @@ export const statusRpc = defineRpc({
 
 export const downloadModelRpc = defineRpc({
   name: "local.download-model",
-  input: z.object({ modelId: z.string(), part: z.enum(["model", "dflash"]).default("model") }),
+  input: z.object({ modelId: z.string(), part: z.enum(["model", "dflash", "mtp"]).default("model") }),
   output: z.object({ ok: z.boolean(), message: z.string().optional() }),
 });
 

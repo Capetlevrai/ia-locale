@@ -513,6 +513,46 @@ if ($NoModel) {
     Write-Host ""
     Ok "Modèle téléchargé"
 
+    # Existing Unsloth Qwen4 file with the earlier MTP: patch blk.40.* in place (~0.5 GB) instead of re-downloading.
+    Start-Sleep 2
+    $mtpCheck = (Get-Status).models | Where-Object { $_.id -eq $model.id }
+    if ($mtpCheck -and $mtpCheck.mtpUpdateBytes -gt 0) {
+      Write-Host ("  Mise à jour MTP disponible ({0} Go sur place, +9 à +19 % de vitesse)..." -f (Gb $mtpCheck.mtpUpdateBytes))
+      $mtpTries = 0
+      while ($true) {
+        $m = (Get-Status).models | Where-Object { $_.id -eq $model.id }
+        if (-not $m.mtpUpdateBytes -and (-not $m.mtpUpdate -or $m.mtpUpdate.state -ne "running")) {
+          if ($m.mtpUpdate -and $m.mtpUpdate.state -eq "error") {
+            Write-Host ""
+            Warn "Patch MTP ignoré : $($m.mtpUpdate.error) (tu pourras réessayer dans Paseo > IA locale)"
+          } else {
+            Write-Host ""
+            Ok "MTP mis à jour sur place"
+          }
+          break
+        }
+        if (-not $m.mtpUpdate -or $m.mtpUpdate.state -ne "running") {
+          if ($mtpTries -ge 2) {
+            Write-Host ""
+            Warn "Patch MTP ignoré : $($m.mtpUpdate.error) (tu pourras réessayer dans Paseo > IA locale)"
+            break
+          }
+          $mtpTries++
+          $body = @{ modelId = $model.id; part = "mtp" } | ConvertTo-Json -Compress
+          try { Invoke-RestMethod -Method Post "$Gateway/capet/download-model" -ContentType "application/json" -Body $body -TimeoutSec 60 | Out-Null } catch {
+            Warn "Patch MTP ignoré : $($_.Exception.Message)"
+            break
+          }
+          Start-Sleep 2
+          continue
+        }
+        $d = $m.mtpUpdate
+        $pct = if ($d.total -gt 0) { [math]::Floor(100 * $d.done / $d.total) } else { 0 }
+        Write-Host -NoNewline ("`r  Patch MTP : {0} / {1} Go ({2} %)   " -f (Gb $d.done), (Gb $d.total), $pct)
+        Start-Sleep 2
+      }
+    }
+
     Write-Host "  Chargement du modèle sur la carte graphique (une à deux minutes)..."
     $e = Invoke-RestMethod -Method Post "$Gateway/capet/apply" -ContentType "application/json" -Body "{}" -TimeoutSec 1800
     if ($e.state -ne "ready") { Fail "Le modèle ne s'est pas chargé : $($e.error) (journal : $DataDir\logs\llama-server.log)" }

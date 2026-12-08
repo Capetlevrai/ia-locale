@@ -217,7 +217,11 @@ function hasPle(model: Pick<CatalogModel, "ple" | "embeddedPleBytes">): boolean 
  *  A `ple` table (Engram, separate or embedded) is excluded: llama.cpp keeps it on SSD/CPU. */
 export function weightsMiB(model: CatalogModel, vision: boolean, dflash: boolean): number {
   const mainGpuBytes = Math.max(0, model.main.size - (model.embeddedPleBytes ?? 0));
-  const bytes = mainGpuBytes + (vision && model.mmproj ? model.mmproj.size : 0) + (dflash && model.dflash ? model.dflash.size : 0);
+  const bytes =
+    mainGpuBytes +
+    (vision && model.mmproj ? model.mmproj.size : 0) +
+    (model.lora ? model.lora.size : 0) +
+    (dflash && model.dflash ? model.dflash.size : 0);
   return Math.ceil(bytes / MIB);
 }
 
@@ -249,6 +253,7 @@ export function minBudgetMiB(model: CatalogModel, vision: boolean, dflash: boole
 function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): string[] {
   const kv = plan.model.kvCacheType ?? "q8_0";
   const { model } = plan;
+  const isMetal = plan.variant === "metal";
   const args = [
     "-m", modelPath(model.main.localName),
     "--host", "127.0.0.1",
@@ -272,11 +277,13 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): strin
     // at the same speed written (92.6, margin 512), for ~2 GB more RAM on a 16 GB card. The lazy Engram
     // table stays on the SSD either way (measured: RAM grows by the pinned experts only).
     // fdinfo counts that pinned memory as GTT: the spill check reads amd-evicted-vram instead.
-    "--load-mode", model.moe && (offload || plan.ctx !== null) && !plan.amdLinux ? "mmap" : "none",
+    // Apple Silicon (Metal): unified memory uses mmap zero-copy (~14 s cold load on M6 24 GB).
+    "--load-mode", isMetal || (model.moe && (offload || plan.ctx !== null) && !plan.amdLinux) ? "mmap" : "none",
     // Lazy tensors (e.g. Qwen4 per_layer_token_embd Engram, separate --ple or embedded) are
     // automatically mmapped on CPU by llama.cpp b12977 without -ot; passing -ot aborts --fit.
     ...(model.ple ? ["--ple", modelPath(model.ple.localName)] : []),
     ...(hasPle(model) ? ["--lazy-mode", "on"] : []),
+    ...(model.lora ? ["--lora-scaled", `${modelPath(model.lora.localName)}:${model.lora.scale}`] : []),
     "--ctx-checkpoints", "4",
     "--cache-ram", "0",
     "--no-cache-idle-slots",
@@ -292,7 +299,18 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): strin
     "--min-p", String(model.sampling.minP),
   ];
 
-  if (model.moe && (offload || plan.ctx !== null)) {
+  if (isMetal) {
+    // Apple Silicon unified memory: never offload MoE experts to CPU (frees zero physical RAM
+    // and tanks throughput). Keep all layers on Metal and honor fixed 64K / manual context.
+    args.push("-ngl", "99");
+    if (plan.ctx !== null) {
+      args.push("-c", String(plan.ctx), "--fit", "off");
+    } else if (model.moe) {
+      args.push("-c", String(moeCtxOf(model)), "--fit", "off");
+    } else {
+      args.push("--fit", "on", "--fit-target", String(marginMiB), "--fit-ctx", String(MIN_CTX));
+    }
+  } else if (model.moe && (offload || plan.ctx !== null)) {
     // MoE: the context is fixed and --fit moves expert weights to the CPU until
     // `marginMiB` stays free. Attention stays on the GPU (12 GB card: 101 -> 133 tok/s with MTP).
     args.push("-c", String(plan.ctx ?? moeCtxOf(model)), "--fit", "on", "--fit-target", String(marginMiB));
@@ -650,7 +668,9 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     }
 
     // Automatic context only: give back the VRAM --fit left unused last time on this GPU.
-    const calibrate = plan.ctx === null && budgetMiB !== null && freeBefore !== null && !!gpuInfo;
+    // Disabled on Metal: macOS vm_stat fluctuates with file cache and causes unnecessary double loads.
+    const isMetal = plan.variant === "metal";
+    const calibrate = !isMetal && plan.ctx === null && budgetMiB !== null && freeBefore !== null && !!gpuInfo;
     const key = gpuInfo ? calibrationKey(plan, gpuInfo.name) : "";
     let adjustMiB = calibrate ? storedAdjust(key) : 0;
     let recalibrated = false;
@@ -659,10 +679,10 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
 
     // One automatic retry with less VRAM if the engine dies for lack of memory.
     // Qwen4 (Engram + MTP draft compute) peaks ~550-650 MiB over --fit's projection (measured at 16/12/10/8 GB Windows + WSL2 Linux).
-    const fitUnaccounted = amdTight ? 0 : FIT_UNACCOUNTED_MIB + (hasPle(plan.model) ? 650 : 0);
+    const fitUnaccounted = amdTight || isMetal ? 0 : FIT_UNACCOUNTED_MIB + (hasPle(plan.model) ? 650 : 0);
     for (;;) {
       const marginMiB = budgetMiB !== null && freeBefore !== null ? Math.max(512, freeBefore - budgetMiB + fitUnaccounted - adjustMiB) : 1024;
-      const offload = plan.ctx === null && budgetMiB !== null && moeOffload(plan.model, budgetMiB, visionOnGpu(plan), plan.speculative === "dflash");
+      const offload = !isMetal && plan.ctx === null && budgetMiB !== null && moeOffload(plan.model, budgetMiB, visionOnGpu(plan), plan.speculative === "dflash");
       if (offload && !status.notice) {
         const ctxK = Math.round((plan.ctx ?? moeCtxOf(plan.model)) / 1024);
         status.notice = `Une partie du modèle tourne sur le processeur pour garder ${ctxK}K de contexte (modèle MoE : la vitesse reste bonne).`;
