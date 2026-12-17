@@ -241,8 +241,14 @@ export default function contribute(server: PluginServerContext) {
     const card = await gpu();
     if (!card) throw new Error(NO_GPU);
     const { variant, notice } = await engineVariant(card, values.backend);
-    const exe = findServerExe(variant);
-    if (!exe) throw new Error("Le moteur llama.cpp n'est pas installé");
+    const exe = findServerExe(variant, model.runtimeTag);
+    if (!exe) {
+      throw new Error(
+        model.runtimeTag
+          ? `Ce modèle demande un moteur llama.cpp ${model.runtimeTag} dans ${paths.runtime} (sous Windows NVIDIA : lance scripts/build-llama-nemochonk.ps1 depuis le dépôt GitHub)`
+          : "Le moteur llama.cpp n'est pas installé",
+      );
+    }
     const next = { ...engine.makePlan(model, exe, variant, values, revision, card.vendor, card.vramTotalMiB), notice };
     if (next.budgetMiB !== null) {
       const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
@@ -420,7 +426,7 @@ export default function contribute(server: PluginServerContext) {
    * Qwen4 drops "medium" (low / high / xhigh only), so "high" is capped at 8K to compensate
    * and avoid 16K turn-1 monologues and premature context compaction.
    */
-  const REASONING_BUDGETS: Record<string, number> = { low: 4096, medium: 12288, high: 8192, xhigh: 32768 };
+  const REASONING_BUDGETS: Record<string, number> = { low: 4096, medium: 12288, high: 8192, xhigh: 32768, max: 24576 };
 
   async function reasoningBudget(effort: string | null): Promise<number | null> {
     const { values } = await readSettings();
@@ -630,13 +636,18 @@ export default function contribute(server: PluginServerContext) {
       return minGb <= vramGb ? minGb : null;
     };
 
+    const selectedTag = selected?.runtimeTag;
+    const runtimeInstalled = !!findServerExe(wanted, selectedTag);
+    const activeVariant = runtimeInstalled ? ((engine.isReady() ? engine.currentPlan()?.variant : null) ?? variant) : wanted;
+    const activeTag = engine.isReady() ? engine.currentPlan()?.model.runtimeTag : selectedTag;
+
     return {
       gpu: card,
       runtime: {
         // Vulkan serving while ROCm is still to install: offer ROCm.
-        installed: !!findServerExe(wanted),
+        installed: runtimeInstalled,
         // Installed: the engine that serves right now, else the one the next load will use.
-        label: runtimeLabel(findServerExe(wanted) ? ((engine.isReady() ? engine.currentPlan()?.variant : null) ?? variant) : wanted),
+        label: runtimeLabel(activeVariant, activeTag),
         sizeMb: RUNTIME.downloadMb(wanted),
         download: runtimeDownload(),
         rocm: ((family) => (family === null ? null : ROCM.isDefault(family) ? ("default" as const) : ("option" as const)))(card ? ROCM.familyFor(card) : null),

@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { createWriteStream, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { EngineStatus, GpuInfo, GpuVendor } from "../shared/rpc";
 import type { LocalSettings } from "../shared/settings";
 import { isRocm, type CatalogModel, type RuntimeVariant } from "./catalog";
@@ -100,6 +101,16 @@ export function currentPlan(): EnginePlan | null {
 
 export function modelPath(localName: string): string {
   return join(paths.models, localName);
+}
+
+const TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), "templates");
+
+function resolveChatTemplate(fileName: string): string {
+  const full = join(TEMPLATES_DIR, fileName);
+  if (!existsSync(full)) {
+    throw new Error(`Template de chat introuvable : ${full}`);
+  }
+  return full;
 }
 
 /** AMD card on Linux with the Vulkan engine (Mesa RADV): see AMD_LINUX_FIT_MARGIN_MIB. */
@@ -278,19 +289,20 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): strin
     // table stays on the SSD either way (measured: RAM grows by the pinned experts only).
     // fdinfo counts that pinned memory as GTT: the spill check reads amd-evicted-vram instead.
     // Apple Silicon (Metal): unified memory uses mmap zero-copy (~14 s cold load on M6 24 GB).
-    "--load-mode", isMetal || (model.moe && (offload || plan.ctx !== null) && !plan.amdLinux) ? "mmap" : "none",
+    "--load-mode", model.loadMode ?? (isMetal || (model.moe && (offload || plan.ctx !== null) && !plan.amdLinux) ? "mmap" : "none"),
     // Lazy tensors (e.g. Qwen4 per_layer_token_embd Engram, separate --ple or embedded) are
     // automatically mmapped on CPU by llama.cpp b12977 without -ot; passing -ot aborts --fit.
     ...(model.ple ? ["--ple", modelPath(model.ple.localName)] : []),
     ...(hasPle(model) ? ["--lazy-mode", "on"] : []),
     ...(model.lora ? ["--lora-scaled", `${modelPath(model.lora.localName)}:${model.lora.scale}`] : []),
+    ...(model.chatTemplateFile ? ["--chat-template-file", resolveChatTemplate(model.chatTemplateFile)] : []),
     "--ctx-checkpoints", "4",
     "--cache-ram", "0",
     "--no-cache-idle-slots",
     "-t", String(Math.min(8, Math.max(2, Math.floor(cpus().length / 2)))),
     "--jinja",
     "--reasoning", "on",
-    "--reasoning-format", "deepseek",
+    "--reasoning-format", model.reasoningFormat ?? "deepseek",
     "--reasoning-budget", "-1",
     "--reasoning-preserve",
     "--temp", String(plan.temperature),

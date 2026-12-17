@@ -235,6 +235,14 @@ export interface CatalogModel {
   forceVisionOnCpu?: boolean;
   /** Minimum system RAM (GB) required when heavy MoE CPU offloading is needed (e.g. 28 for 32 GB PCs). */
   minRamGb?: number;
+  /** Override --load-mode ("none" pins only CPU-offloaded MoE experts in RAM and avoids mmap faults). */
+  loadMode?: "mmap" | "none";
+  /** Reasoning tag parser passed to --reasoning-format (defaults to "deepseek"; "auto" parses [THINK]...). */
+  reasoningFormat?: "deepseek" | "auto";
+  /** Optional Jinja chat template filename bundled under server/templates/ (--chat-template-file). */
+  chatTemplateFile?: string;
+  /** Optional custom runtime folder prefix in paths.runtime (e.g. "pr35028" while PR #35028 is unmerged). */
+  runtimeTag?: string;
   sampling: { temp: number; topP: number; topK: number; minP: number };
   /** OMP model "compat" block for this family. */
   ompCompat: Record<string, unknown>;
@@ -309,6 +317,22 @@ const QWEN_COMPAT = {
 };
 
 const QWEN_SAMPLING = { temp: 1.0, topP: 0.95, topK: 20, minP: 0.0 };
+
+const MISTRAL5_COMPAT = {
+  supportsStore: false,
+  supportsDeveloperRole: false,
+  supportsReasoningEffort: true,
+  maxTokensField: "max_tokens",
+  thinkingFormat: "qwen-chat-template",
+  qwenTemplateReasoningEffort: true,
+  reasoningContentField: "reasoning_content",
+  requiresReasoningContentForToolCalls: true,
+};
+
+const MISTRAL5_SAMPLING = { temp: 1.0, topP: 1.0, topK: 0, minP: 0.005 };
+
+/** AtomicChat's uncensored Mistral 5 (NemoChonk-Nano-95B-A7B-Preview) repo, pinned for exact size & SHA-256. */
+const NEMOCHONK_REVISION = "abb391a29a1f6c08990a29f9af4e78c9145e8252";
 
 /**
  * Unsloth's Qwen4-35B-A3B repo, pinned so sizes and SHA-256 hashes stay exact.
@@ -543,6 +567,39 @@ export const MODELS: CatalogModel[] = [
     reasoningEfforts: ["low", "high", "xhigh"],
   },
   // --- Uncensored (abliterated) models. Last in the list: never the recommended one. ---
+  {
+    id: "mistral5-nemochonk-95b-uncensored-24",
+    label: "Mistral 5 (NemoChonk 95B-A7B) non censuré — 24 Go (32 Go RAM)",
+    technical: "AtomicChat · Mistral 5 NemoChonk-Nano 95B-A7B (MoE hybride) · IQ2_XXS",
+    description:
+      "Modèle 95B (6,7B actifs) hybride VRAM + RAM avec contexte 64K : ~19,6 Go sur le GPU et ~8,3 Go d'experts en RAM (~70 tok/s sur RTX 4090 + 9800X3D). Nécessite 32 Go de RAM et llama.cpp PR #35028.",
+    // Measured 2026-12-17 on RTX 4090 (24 GB) + 32 GB RAM + Ryzen 7 9800X3D (llama.cpp PR #35028 6393bdb, CUDA 13.1 + AVX-512, 64K ctx, q8_0 KV, --load-mode none, --fit on --fit-target 1536):
+    // 70.1 tok/s decode, 245-530 tok/s prompt, 20.0 GiB CUDA0 model + 340 MiB KV + 54 MiB RS (22.3 GiB total VRAM), 8.28 GiB physical RAM (vs 20.9 GiB & 55.7 tok/s with mmap).
+    // Tool calling + [THINK]...[/THINK] reasoning extraction verified via bundled mistralai-NemoChonk.jinja.
+    main: {
+      repo: "AtomicChat/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GGUF",
+      file: "NemoChonk-Nano-95B-A7B-Preview-Uncensored-IQ2_XXS/NemoChonk-Nano-95B-A7B-Preview-Uncensored-IQ2_XXS.gguf",
+      revision: NEMOCHONK_REVISION,
+      size: 28946523744,
+      sha256: "d1bcabf719aac75f2a6b6c5fe3a034ef9d1a925d4415ac73fd12ba594c8dd986",
+      localName: "NemoChonk-Nano-95B-A7B-Preview-Uncensored-IQ2_XXS.gguf",
+    },
+    mtp: false,
+    moe: true,
+    moeCtx: 65536,
+    loadMode: "none",
+    reasoningFormat: "auto",
+    chatTemplateFile: "mistralai-NemoChonk.jinja",
+    runtimeTag: "pr35028",
+    recommendedVramGb: 24,
+    minVramGb: 20,
+    minRamGb: 28,
+    // Measured at 64K ctx (q8_0): 272.01 MiB + 68.00 MiB = 340.01 MiB KV (5.31 KiB/tok) + 54.19 MiB recurrent state.
+    kvKiBPerToken: 6,
+    sampling: MISTRAL5_SAMPLING,
+    ompCompat: MISTRAL5_COMPAT,
+    reasoningEfforts: ["low", "high", "max"],
+  },
   {
     id: "qwen4-35b-a3b-uncensored-16-24",
     label: "Qwen4 35B-A3B non censuré — 16 et 24 Go",

@@ -18,13 +18,34 @@ function runtimeDir(variant: RuntimeVariant): string {
   return join(paths.runtime, `${source(variant).tag}-${variant}`);
 }
 
-export function runtimeLabel(variant: RuntimeVariant): string {
+export function runtimeLabel(variant: RuntimeVariant, preferredTag?: string): string {
+  if (preferredTag) return `llama.cpp ${preferredTag} (${variant.toUpperCase()})`;
   if (isRocm(variant)) return `llama.cpp ROCm ${ROCM.tag} (AMD)`;
   return `llama.cpp ${RUNTIME.tag} (${variant.toUpperCase()})`;
 }
 
-/** Path to llama-server for this GPU, or null when not installed. */
-export function findServerExe(variant: RuntimeVariant): string | null {
+function cudaVersionOf(entry: string, prefix: string): number {
+  const m = entry.slice(prefix.length).match(/^(\d+(?:\.\d+)?)/);
+  return m ? Number.parseFloat(m[1]) : 0;
+}
+
+/** Path to llama-server for this GPU, or null when not installed.
+ *  When `preferredTag` is set (e.g. "pr35028" for Mistral 5 NemoChonk), looks for
+ *  `<preferredTag>-<variant>` or any `<preferredTag>-cuda-*` build in `paths.runtime`. */
+export function findServerExe(variant: RuntimeVariant, preferredTag?: string): string | null {
+  if (preferredTag) {
+    const exact = join(paths.runtime, `${preferredTag}-${variant}`, SERVER);
+    if (existsSync(exact)) return exact;
+    if (variant.startsWith("cuda-") && existsSync(paths.runtime)) {
+      const prefix = `${preferredTag}-cuda-`;
+      const match = readdirSync(paths.runtime)
+        .filter((entry) => entry.startsWith(prefix))
+        .sort((a, b) => cudaVersionOf(b, prefix) - cudaVersionOf(a, prefix))
+        .find((entry) => existsSync(join(paths.runtime, entry, SERVER)));
+      if (match) return join(paths.runtime, match, SERVER);
+    }
+    return null;
+  }
   const exe = join(runtimeDir(variant), SERVER);
   return existsSync(exe) ? exe : null;
 }
@@ -105,7 +126,7 @@ export async function installRuntime(variant: RuntimeVariant): Promise<void> {
     // An engine of another llama.cpp version is never used again: about 1 GB each. One still
     // running (Windows locks its files) stays until the next engine install.
     for (const entry of readdirSync(paths.runtime)) {
-      if (entry.startsWith(`${RUNTIME.tag}-`) || entry.startsWith(`${ROCM.tag}-`)) continue;
+      if (entry.startsWith(`${RUNTIME.tag}-`) || entry.startsWith(`${ROCM.tag}-`) || entry.startsWith("pr35028-")) continue;
       try {
         rmSync(join(paths.runtime, entry), { recursive: true, force: true });
       } catch {
