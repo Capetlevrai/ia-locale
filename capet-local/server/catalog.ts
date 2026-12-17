@@ -331,7 +331,8 @@ const MISTRAL5_COMPAT = {
 
 const MISTRAL5_SAMPLING = { temp: 1.0, topP: 1.0, topK: 0, minP: 0.005 };
 
-/** AtomicChat's uncensored Mistral 5 (NemoChonk-Nano-95B-A7B-Preview) repo, pinned for exact size & SHA-256. */
+/** AtomicChat's regular & uncensored Mistral 5 (NemoChonk-Nano-95B-A7B-Preview) repos, pinned for exact size & SHA-256. */
+const NEMOCHONK_BASE_REVISION = "33135485d074dfb14ae97e65f0c42b35b320fa89";
 const NEMOCHONK_REVISION = "abb391a29a1f6c08990a29f9af4e78c9145e8252";
 
 /**
@@ -565,6 +566,37 @@ export const MODELS: CatalogModel[] = [
     sampling: QWEN_SAMPLING,
     ompCompat: QWEN_COMPAT,
     reasoningEfforts: ["low", "high", "xhigh"],
+  },
+  {
+    id: "mistral5-nemochonk-95b-24-iq2m",
+    label: "Mistral 5 (NemoChonk 95B-A7B) — 24 Go (32 Go RAM)",
+    technical: "AtomicChat · Mistral 5 NemoChonk-Nano 95B-A7B (MoE hybride) · IQ2_M",
+    description:
+      "Modèle 95B (6,7B actifs) standard en IQ2_M (32,3 Go, bien plus fiable en code que IQ2_XXS non censuré) : ~19,9 Go sur le GPU et ~13,7 Go d'experts en RAM (~55 tok/s sur RTX 4090 + 9800X3D), contexte 64K. Nécessite 32 Go de RAM et llama.cpp PR #35028.",
+    // Measured 2026-12-17 on RTX 4090 (24 GB) + 32 GB RAM + Ryzen 7 9800X3D (llama.cpp PR #35028 6393bdb, CUDA 13.1 + AVX-512, 64K ctx, q8_0 KV, --load-mode none, --fit on --fit-target 1536):
+    // 54.8 tok/s decode, 233.6 tok/s prompt, 41/41 GPU layers (19 MoE overflowing), 19.95 GiB CUDA0 model + 340 MiB KV + 54 MiB RS (22.7 GiB total VRAM), 13.71 GiB physical RAM.
+    main: {
+      repo: "AtomicChat/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+      file: "NemoChonk-Nano-95B-A7B-Preview-IQ2_M/NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf",
+      revision: NEMOCHONK_BASE_REVISION,
+      size: 34709497440,
+      sha256: "c2dd934ffc6a39a110ba631eacce42eba028d86d7238b731d33153f4380ebd02",
+      localName: "NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf",
+    },
+    mtp: false,
+    moe: true,
+    moeCtx: 65536,
+    loadMode: "none",
+    reasoningFormat: "auto",
+    chatTemplateFile: "mistralai-NemoChonk.jinja",
+    runtimeTag: "pr35028",
+    recommendedVramGb: 24,
+    minVramGb: 16,
+    minRamGb: 28,
+    kvKiBPerToken: 6,
+    sampling: MISTRAL5_SAMPLING,
+    ompCompat: MISTRAL5_COMPAT,
+    reasoningEfforts: ["low", "high", "max"],
   },
   // --- Uncensored (abliterated) models. Last in the list: never the recommended one. ---
   {
