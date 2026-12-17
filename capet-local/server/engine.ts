@@ -4,12 +4,12 @@ import { randomBytes } from "node:crypto";
 import { createWriteStream, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { EngineStatus, GpuInfo, GpuVendor } from "../shared/rpc";
 import type { LocalSettings } from "../shared/settings";
 import { isRocm, type CatalogModel, type RuntimeVariant } from "./catalog";
 import { detectGpu, processGpuMemory, rocmCard, virtualMemory, vulkanCard } from "./hardware";
 import { ENGINE_PORT, IS_WINDOWS, paths } from "./paths";
+import { ensureChatTemplate } from "./templates";
 
 export interface EnginePlan {
   model: CatalogModel;
@@ -101,16 +101,6 @@ export function currentPlan(): EnginePlan | null {
 
 export function modelPath(localName: string): string {
   return join(paths.models, localName);
-}
-
-const TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), "templates");
-
-function resolveChatTemplate(fileName: string): string {
-  const full = join(TEMPLATES_DIR, fileName);
-  if (!existsSync(full)) {
-    throw new Error(`Template de chat introuvable : ${full}`);
-  }
-  return full;
 }
 
 /** AMD card on Linux with the Vulkan engine (Mesa RADV): see AMD_LINUX_FIT_MARGIN_MIB. */
@@ -295,7 +285,7 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): strin
     ...(model.ple ? ["--ple", modelPath(model.ple.localName)] : []),
     ...(hasPle(model) ? ["--lazy-mode", "on"] : []),
     ...(model.lora ? ["--lora-scaled", `${modelPath(model.lora.localName)}:${model.lora.scale}`] : []),
-    ...(model.chatTemplateFile ? ["--chat-template-file", resolveChatTemplate(model.chatTemplateFile)] : []),
+    ...(model.chatTemplateFile ? ["--chat-template-file", ensureChatTemplate(model.chatTemplateFile)] : []),
     "--ctx-checkpoints", "4",
     "--cache-ram", "0",
     "--no-cache-idle-slots",

@@ -1,4 +1,14 @@
-{%- macro content(message) -%}
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { paths } from "./paths";
+
+/**
+ * Embedded Jinja chat templates for models whose GGUF metadata predates upstream template fixes.
+ * Bundled as strings so they survive Paseo's single-file CJS plugin bundling (where import.meta.url
+ * and __dirname relative assets are unavailable) and materialized under paths.base/templates/.
+ */
+const TEMPLATES: Record<string, string> = {
+  "mistralai-NemoChonk.jinja": `{%- macro content(message) -%}
     {%- if message.content is string -%}
         {{- message.content -}}
     {%- elif message.content -%}
@@ -67,3 +77,19 @@
         {{- raise_exception('Unsupported role: ' + message.role) -}}
     {%- endif -%}
 {%- endfor -%}
+`,
+};
+
+export function ensureChatTemplate(fileName: string): string {
+  const source = TEMPLATES[fileName];
+  if (!source) {
+    throw new Error(`Template de chat inconnu : ${fileName}`);
+  }
+  const dir = join(paths.base, "templates");
+  mkdirSync(dir, { recursive: true });
+  const dest = join(dir, fileName);
+  if (!existsSync(dest) || readFileSync(dest, "utf8") !== source) {
+    writeFileSync(dest, source, "utf8");
+  }
+  return dest;
+}
