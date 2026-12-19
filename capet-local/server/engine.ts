@@ -167,8 +167,8 @@ export function makePlan(
       // AMD_LINUX_FIT_MARGIN_MIB): still a loss, 90.1 -> 81.7 written, 2298 -> 1887 read.
       speculative = model.mtp && gpuVendor !== "amd" ? "mtp" : "none";
   }
-  // DFlash drafts break on image inputs, so it always runs text-only.
-  const vision = settings.vision && !!model.mmproj && speculative !== "dflash" && existsSync(modelPath(model.mmproj.localName));
+  // llama.cpp b13494 (PR #34486) supports vision + DFlash-2 simultaneously (verified on Muse Glimmer 1.5 at 227 tok/s).
+  const vision = settings.vision && !!model.mmproj && existsSync(modelPath(model.mmproj.localName));
   return {
     model,
     exe,

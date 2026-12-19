@@ -618,7 +618,6 @@ export default function contribute(server: PluginServerContext) {
       !values.visionOnCpu &&
       !m.forceVisionOnCpu &&
       !engine.autoVisionOnCpu(m, card?.vendor, variant, card?.vramTotalMiB ?? null) &&
-      !dflash(m) &&
       !!m.mmproj;
 
     const selected = findModel(values.modelId);

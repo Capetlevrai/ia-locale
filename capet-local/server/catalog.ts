@@ -205,7 +205,7 @@ export interface CatalogModel {
   mmproj?: HfFile;
   /** Optional LoRA adapter applied via `--lora-scaled` (e.g. AtomicChat 102 MB uncensored LoRA on Mac 24 GB). */
   lora?: HfFile & { scale: number };
-  /** DFlash draft model. DFlash and vision cannot run together. */
+  /** DFlash / DFlash-2 draft model (compatible with vision since llama.cpp PR #34486 / b13494). */
   dflash?: HfFile & { draftMax: number; specType?: "draft-dflash" | "draft-dflash2"; defaultOn?: boolean };
   /** Allow --fit to spill dense layers to RAM with mmap. */
   denseOffload?: boolean;

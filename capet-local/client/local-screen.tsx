@@ -309,7 +309,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
             label="Accélération"
             hint={
               dflashActive || (selected.features.dflash && (!selected.features.mtp || values.speculative === "dflash"))
-                ? `${draftLabel} accélère la génération de texte. Pour activer la vision, choisissez « Aucune ».`
+                ? `${draftLabel} accélère la génération (compatible avec la vision depuis llama.cpp b13494).`
                 : "MTP : le modèle devine plusieurs mots d'un coup. Plus rapide, même qualité. En automatique, il reste coupé sur les cartes AMD, qu'il ralentit pour l'instant."
             }
             value={values.speculative}
@@ -317,7 +317,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
               { value: "auto", label: "Automatique" },
               { value: "none", label: "Aucune" },
               ...(selected.features.mtp ? [{ value: "mtp" as const, label: "MTP" }] : []),
-              ...(selected.features.dflash ? [{ value: "dflash" as const, label: `${draftLabel} (texte seulement)` }] : []),
+              ...(selected.features.dflash ? [{ value: "dflash" as const, label: draftLabel }] : []),
             ]}
             onValueChange={(speculative) => save({ speculative })}
           />
@@ -337,18 +337,15 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
             <SettingsSwitch
               label="Comprendre les images"
               hint={
-                dflashActive
-                  ? `Indisponible avec ${draftLabel}.`
-                  : values.visionOnCpu || selected.features.forceVisionOnCpu
-                    ? "Sur le processeur : aucune VRAM en plus."
-                    : "Le projecteur de vision utilise de la VRAM supplémentaire."
+                values.visionOnCpu || selected.features.forceVisionOnCpu
+                  ? "Sur le processeur : aucune VRAM en plus."
+                  : "Le projecteur de vision utilise de la VRAM supplémentaire."
               }
-              value={values.vision && !dflashActive}
-              disabled={dflashActive}
+              value={values.vision}
               onValueChange={(vision) => save({ vision })}
             />
           )}
-          {selected.features.vision && values.vision && !dflashActive && (
+          {selected.features.vision && values.vision && (
             <SettingsSwitch
               label="Vision sur le processeur"
               hint={
