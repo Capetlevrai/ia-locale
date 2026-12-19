@@ -77,7 +77,8 @@ function terminate(proc: ChildProcess): Promise<void> {
   }
   return pending;
 }
-const status: EngineStatus = {
+type RuntimeStatus = Omit<EngineStatus, "paused">;
+const status: RuntimeStatus = {
   state: "stopped",
   modelId: null,
   ctx: null,
@@ -91,7 +92,7 @@ const status: EngineStatus = {
   appliedRevision: null,
 };
 
-export function engineStatus(): EngineStatus {
+export function engineStatus(): RuntimeStatus {
   return status;
 }
 
@@ -600,7 +601,7 @@ async function launch(
         }
       }
     }
-    status.state = "ready";
+    if (!superseded()) status.state = "ready";
     return "ok";
   } catch (error) {
     if (!superseded()) {
@@ -638,7 +639,7 @@ export function start(plan: EnginePlan): Promise<void> {
     .then(() => load(plan, mine))
     // Cleared before the callers resume: they read isReady() right after.
     .finally(() => {
-      if (mine === generation) {
+      if (starting === run) {
         starting = null;
         startingPlan = null;
       }
@@ -652,6 +653,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
   return (async () => {
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     await stop();
+    if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     current = plan;
     Object.assign(status, {
       state: "starting",
@@ -665,7 +667,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
       error: null,
       logTail: [],
       appliedRevision: plan.revision,
-    } satisfies EngineStatus);
+    } satisfies RuntimeStatus);
 
     // Let the driver release the previous engine's memory before measuring.
     await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -741,6 +743,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
           saveCalibration(key, adjustMiB);
           status.state = "starting";
           await stop();
+          if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
           status.state = "starting";
           await new Promise((resolve) => setTimeout(resolve, 1500));
           continue;
@@ -777,6 +780,12 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
       throw new Error(status.error ?? "Le moteur n'a pas démarré");
     }
   })();
+}
+
+/** Invalidate queued loads and retries while keeping the next start serialized. */
+export function cancelPendingStart(): void {
+  generation++;
+  startingPlan = null;
 }
 
 export async function stop(keepError = false): Promise<void> {

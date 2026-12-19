@@ -80,6 +80,7 @@ export interface McpStatus {
 export type EngineState = "stopped" | "starting" | "ready" | "error";
 
 export interface EngineStatus {
+  paused: boolean;
   state: EngineState;
   modelId: string | null;
   ctx: number | null;
@@ -98,6 +99,7 @@ export interface EngineStatus {
 }
 
 export interface Status {
+  paused: boolean;
   gpu: GpuInfo | null;
   /** sizeMb: download size of the engine build for this card. */
   /**

@@ -365,16 +365,28 @@ export default function contribute(server: PluginServerContext) {
 
   // Only the process that bound the gateway port owns the shared engine PID.
   let orphanCleanup: Promise<void> | null = null;
+  let paused = false;
+
+  function assertActive(): void {
+    if (paused) throw new Error("IA locale en pause (GPU libéré). Cliquez sur Reprendre pour réactiver.");
+  }
+
+  function engineSnapshot(): Status["engine"] {
+    return { ...engine.engineStatus(), paused };
+  }
 
   /** Load `next`; when its engine dies while loading and another one takes over (ROCm -> Vulkan), load that one. */
   async function startOrFallBack(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>): Promise<engine.EnginePlan> {
     if (!orphanCleanup) throw new Error(gatewayError() ?? "La passerelle IA locale démarre");
     await orphanCleanup;
+    assertActive();
     try {
       await engine.start(next);
       return next;
     } catch (error) {
+      assertActive();
       const other = await replan();
+      assertActive();
       if (other.variant === next.variant) throw error;
       await engine.start(other);
       return other;
@@ -386,6 +398,7 @@ export default function contribute(server: PluginServerContext) {
     idle: () => boolean = () => callsInFlight() === 0,
     gone: () => boolean = () => false,
   ): Promise<string> {
+    assertActive();
     const name = requested?.trim();
     const id = !name || name === LOCAL_MODEL_ID ? (await readSettings()).values.modelId : name;
     if (!id) throw new Error("Aucun modèle choisi");
@@ -489,15 +502,26 @@ export default function contribute(server: PluginServerContext) {
       const variant = await installEngines(card);
       return { installed: !!findServerExe(variant), download: runtimeDownload() };
     }
+    if (method === "POST" && path === "pause") {
+      paused = true;
+      engine.cancelPendingStart();
+      await engine.stop();
+      return engineSnapshot();
+    }
+    if (method === "POST" && path === "resume") {
+      paused = false;
+      return engineSnapshot();
+    }
     if (method === "POST" && path === "stop") {
       await engine.stop();
-      return engine.engineStatus();
+      return engineSnapshot();
     }
     if (method === "POST" && path === "apply") {
       // .partial() still fills defaults for absent keys: keep only the keys sent.
       const sent = body && typeof body === "object" ? Object.keys(body) : [];
       const parsed = LocalSettingsSchema.partial().parse(body);
       const overrides = Object.fromEntries(Object.entries(parsed).filter(([key]) => sent.includes(key))) as Partial<LocalSettings>;
+      paused = false;
       let next = await plan(overrides);
       lastActivity = Date.now();
       try {
@@ -509,7 +533,7 @@ export default function contribute(server: PluginServerContext) {
       // A test run must not leave its model/context in OMP's config: agents
       // created afterwards would start with the test's context window.
       if (engine.isReady() && Object.keys(overrides).length === 0) await syncAgentConfig(next);
-      return engine.engineStatus();
+      return engineSnapshot();
     }
     throw new Error(`Route inconnue : ${method} /capet/${path}`);
   }
@@ -735,7 +759,8 @@ export default function contribute(server: PluginServerContext) {
         requires: m.requires,
         available: m.requires !== "npx" || npx === true,
       })),
-      engine: engine.engineStatus(),
+      paused,
+      engine: engineSnapshot(),
       budgetOptions,
       gatewayUrl: `http://127.0.0.1:${GATEWAY_PORT}/v1`,
       gatewayError: gatewayError(),
@@ -835,6 +860,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(applyRpc, async (_input, { paseo }) => {
     rememberClient(paseo);
+    paused = false;
     const previousUsedMiB = engine.isReady() ? (engine.engineStatus().vramUsedMiB ?? 0) : 0;
     gpuCache = null; // fresh free-VRAM reading for the message
     let next: engine.EnginePlan;
@@ -845,6 +871,7 @@ export default function contribute(server: PluginServerContext) {
       // the real context size replaces this estimate once the model is loaded.
       await syncAgentConfig(next);
       await registerProvider(paseo);
+      assertActive();
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
