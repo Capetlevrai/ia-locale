@@ -363,13 +363,13 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
-  /**
-   * The engine ready, on the model chosen in IA locale: that is the only place a model is
-   * chosen, whatever name an agent sends (agents opened by older versions send a model id).
-   * Returns the id of the model that serves.
-   */
+  // Only the process that bound the gateway port owns the shared engine PID.
+  let orphanCleanup: Promise<void> | null = null;
+
   /** Load `next`; when its engine dies while loading and another one takes over (ROCm -> Vulkan), load that one. */
   async function startOrFallBack(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>): Promise<engine.EnginePlan> {
+    if (!orphanCleanup) throw new Error(gatewayError() ?? "La passerelle IA locale démarre");
+    await orphanCleanup;
     try {
       await engine.start(next);
       return next;
@@ -381,15 +381,27 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
-  async function ensureEngine(_requested: string | null = null, _idle?: () => boolean, gone: () => boolean = () => false): Promise<string> {
-    const loaded = engine.currentPlan();
-    if (engine.isReady() && loaded) return loaded.model.id;
-    const next = await plan();
-    // The agent gave up while waiting: don't load a model for a call nobody reads.
-    if (gone()) return next.model.id;
-    const served = await startOrFallBack(next, () => plan());
+  async function ensureEngine(
+    requested: string | null = null,
+    idle: () => boolean = () => callsInFlight() === 0,
+    gone: () => boolean = () => false,
+  ): Promise<string> {
+    const name = requested?.trim();
+    const id = !name || name === LOCAL_MODEL_ID ? (await readSettings()).values.modelId : name;
+    if (!id) throw new Error("Aucun modèle choisi");
+    const target = findModel(id);
+    if (!target) throw new Error(`Modèle inconnu : ${id}`);
+    if (!modelInstalled(target)) throw new Error(`${target.label} n'est pas téléchargé`);
+    if (engine.isReady() && engine.currentPlan()?.model.id === target.id) return target.id;
+
+    // Validate before engine.start replaces the current model. Keep the target across backend retries.
+    const replan = () => plan({}, target.id);
+    const next = await replan();
+    while (!idle() && !gone()) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (gone()) return target.id;
+    const served = await startOrFallBack(next, replan);
     await syncAgentConfig(served);
-    return served.model.id;
+    return target.id;
   }
 
   /** The "IA locale" entry of Paseo's agents.providers (also written by install.ps1). */
@@ -505,24 +517,37 @@ export default function contribute(server: PluginServerContext) {
   // --- lifecycle ---------------------------------------------------------
 
   let lastActivity = Date.now();
-  void engine.killOrphan().then(() =>
-    startGateway({
-      ensureEngine,
-      loadedModel: () => (engine.isReady() ? (engine.currentPlan()?.model.id ?? null) : null),
-      onActivity: () => (lastActivity = Date.now()),
-      admin,
-      reasoningBudget,
-      engineKey: engine.engineKey,
-      vision: () => engine.engineStatus().vision,
-      efforts: () => engine.currentPlan()?.model.reasoningEfforts ?? null,
-      sampling: () => {
-        const p = engine.currentPlan();
-        if (!p) return null;
-        const { topP, topK, minP } = p.model.sampling;
-        return { temperature: p.temperature, top_p: topP, top_k: topK, min_p: minP };
-      },
-    }),
-  );
+  startGateway({
+    onListening() {
+      orphanCleanup = engine.killOrphan();
+    },
+    listModels() {
+      const live = engine.isReady() ? engine.currentPlan() : null;
+      return MODELS.filter(modelInstalled).map((model) => ({
+        id: model.id,
+        label: model.label,
+        contextWindow: live?.model.id === model.id
+          ? contextFor(live, null)
+          : model.denseOffloadCtx ?? model.moeCtx ?? 32768,
+        vision: !!model.mmproj,
+        reasoningEfforts: model.reasoningEfforts ?? null,
+      }));
+    },
+    ensureEngine,
+    loadedModel: () => (engine.isReady() ? (engine.currentPlan()?.model.id ?? null) : null),
+    onActivity: () => (lastActivity = Date.now()),
+    admin,
+    reasoningBudget,
+    engineKey: engine.engineKey,
+    vision: () => engine.engineStatus().vision,
+    efforts: () => engine.currentPlan()?.model.reasoningEfforts ?? null,
+    sampling: () => {
+      const p = engine.currentPlan();
+      if (!p) return null;
+      const { topP, topK, minP } = p.model.sampling;
+      return { temperature: p.temperature, top_p: topP, top_k: topK, min_p: minP };
+    },
+  });
 
   const stopWatchingSettings = settings.subscribe(() => {
     const state = engine.engineStatus().state;
@@ -535,7 +560,7 @@ export default function contribute(server: PluginServerContext) {
   const idleTimer = setInterval(() => {
     void readSettings()
       .then(({ values }) => {
-        if (values.idleMinutes > 0 && engine.isReady() && Date.now() - lastActivity > values.idleMinutes * 60_000) {
+        if (values.idleMinutes > 0 && callsInFlight() === 0 && engine.isReady() && Date.now() - lastActivity > values.idleMinutes * 60_000) {
           void engine.stop();
         }
       })
@@ -547,7 +572,7 @@ export default function contribute(server: PluginServerContext) {
     if (request.config.provider !== PROVIDER_ID) return;
     // Load the model while OMP boots instead of on its first request.
     lastActivity = Date.now();
-    void ensureEngine().catch(() => {});
+    if (engine.engineStatus().state === "stopped") void ensureEngine().catch(() => {});
     // Whatever model the composer remembered (an id from an older version): the one entry.
     request.config.model = `${PROVIDER_ID}/${LOCAL_MODEL_ID}`;
     const { values } = await readSettings();

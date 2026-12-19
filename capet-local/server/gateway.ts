@@ -10,6 +10,14 @@ import { callStarted, callTimings, type CallHandle, type LlamaTimings } from "./
  * template rejects, and records activity for idle unloading.
  */
 export interface GatewayHooks {
+  onListening(): void;
+  listModels(): Array<{
+    id: string;
+    label: string;
+    contextWindow: number;
+    vision: boolean;
+    reasoningEfforts: string[] | null;
+  }>;
   /**
    * Make sure the engine is ready, on `requested` when that is a downloaded model, and
    * return the model id it serves. `idle` tells when no call is in flight: a model swap
@@ -98,7 +106,10 @@ function listen(hooks: GatewayHooks): Promise<void> {
       server = null;
       reject(error);
     });
-    srv.listen(GATEWAY_PORT, "127.0.0.1", () => resolve());
+    srv.listen(GATEWAY_PORT, "127.0.0.1", () => {
+      if (server === srv && !stopped) hooks.onListening();
+      resolve();
+    });
   });
 }
 
@@ -135,6 +146,19 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
   if (req.url === "/health") {
     res.writeHead(200, { "content-type": JSON_TYPE });
     res.end('{"status":"ok"}');
+    return;
+  }
+
+  if (req.method === "GET" && req.url?.split("?")[0] === "/v1/models") {
+    req.resume();
+    const data = hooks.listModels().map((model) => ({
+      ...model,
+      object: "model",
+      created: 0,
+      owned_by: "ia-locale",
+    }));
+    res.writeHead(200, { "content-type": JSON_TYPE });
+    res.end(JSON.stringify({ object: "list", data }));
     return;
   }
 
