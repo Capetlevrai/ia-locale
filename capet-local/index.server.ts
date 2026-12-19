@@ -141,13 +141,13 @@ export default function contribute(server: PluginServerContext) {
     return { values: state.values, revision: state.revision };
   }
 
+  function modelFiles(model: CatalogModel): HfFile[] {
+    return [model.main, model.ple, model.mmproj, model.lora, model.dflash?.defaultOn ? model.dflash : undefined]
+      .filter((file): file is HfFile => !!file);
+  }
+
   function modelInstalled(model: CatalogModel): boolean {
-    return (
-      existsSync(engine.modelPath(model.main.localName)) &&
-      (!model.ple || existsSync(engine.modelPath(model.ple.localName))) &&
-      (!model.mmproj || existsSync(engine.modelPath(model.mmproj.localName))) &&
-      (!model.lora || existsSync(engine.modelPath(model.lora.localName)))
-    );
+    return modelFiles(model).every((file) => existsSync(engine.modelPath(file.localName)));
   }
 
   /**
@@ -163,12 +163,14 @@ export default function contribute(server: PluginServerContext) {
         existsSync(file),
       );
     }
-    const names = [model.main.localName, ...(model.dflash ? [model.dflash.localName] : [])];
+    const names = [model.main.localName];
     const otherActive = (other: CatalogModel) =>
       other.main.localName !== model.main.localName &&
       (existsSync(engine.modelPath(other.main.localName)) ||
         existsSync(`${engine.modelPath(other.main.localName)}.part`) ||
         isRunning(`model:${other.id}`));
+    const draft = model.dflash?.localName;
+    if (draft && !MODELS.some((other) => other.dflash?.localName === draft && otherActive(other))) names.push(draft);
     const engram = model.ple?.localName;
     const engramStillNeeded = !!engram && MODELS.some((other) => other.ple?.localName === engram && otherActive(other));
     if (engram && !engramStillNeeded) names.push(engram);
@@ -460,7 +462,7 @@ export default function contribute(server: PluginServerContext) {
           ? model.dflash
             ? [model.dflash]
             : []
-          : [model.main, ...(model.ple ? [model.ple] : []), ...(model.mmproj ? [model.mmproj] : []), ...(model.lora ? [model.lora] : [])];
+          : modelFiles(model);
       dropReplaced(files);
       void startJob(
         `${part}:${model.id}`,
@@ -607,28 +609,30 @@ export default function contribute(server: PluginServerContext) {
     const visibleModels = MODELS.filter((m) => !m.appleOnly || card?.vendor === "apple" || values.modelId === m.id || modelInstalled(m));
     const fitsRecommended = (m: CatalogModel) => vramGb >= m.recommendedVramGb && ramOk(m) && appleUnifiedFits(m);
     const recommendedModel = visibleModels.find(fitsRecommended);
-    const dflash = values.speculative === "dflash";
+    const installedDrafts = new Set(MODELS.filter((m) => m.dflash && existsSync(engine.modelPath(m.dflash.localName))));
+    const dflash = (m: CatalogModel) => installedDrafts.has(m) &&
+      (values.speculative === "dflash" || (values.speculative === "auto" && !!m.dflash?.defaultOn));
     // VRAM maths: a projector on the CPU costs none.
     const vision = (m: CatalogModel) =>
       values.vision &&
       !values.visionOnCpu &&
       !m.forceVisionOnCpu &&
       !engine.autoVisionOnCpu(m, card?.vendor, variant, card?.vramTotalMiB ?? null) &&
-      !dflash &&
+      !dflash(m) &&
       !!m.mmproj;
 
     const selected = findModel(values.modelId);
     const budgetOptions: Status["budgetOptions"] = [];
     if (selected && card) {
-      const min = Math.ceil(engine.minBudgetMiB(selected, vision(selected), dflash) / 1024);
+      const min = Math.ceil(engine.minBudgetMiB(selected, vision(selected), dflash(selected)) / 1024);
       for (let gb = min; gb <= Math.floor(vramGb); gb++) {
-        budgetOptions.push({ gb, estCtx: engine.estimateCtx(selected, gb * 1024, vision(selected), dflash) });
+        budgetOptions.push({ gb, estCtx: engine.estimateCtx(selected, gb * 1024, vision(selected), dflash(selected)) });
       }
     }
 
     /** Budget (whole GB) that gives a model a usable context on this card: see ModelStatus. */
     const comfortBudgetGb = (m: CatalogModel): number | null => {
-      const withDflash = dflash && !!m.dflash;
+      const withDflash = dflash(m);
       const minGb = Math.ceil(engine.minBudgetMiB(m, vision(m), withDflash) / 1024);
       for (let gb = minGb; gb <= vramGb; gb++) {
         if (engine.estimateCtx(m, gb * 1024, vision(m), withDflash) >= 32768) return gb;
@@ -676,17 +680,24 @@ export default function contribute(server: PluginServerContext) {
           technical: m.technical,
           repo: m.main.repo,
           description: m.description,
-          sizeBytes: m.main.size + (m.ple?.size ?? 0) + (m.mmproj?.size ?? 0) + (m.lora?.size ?? 0),
+          sizeBytes: modelFiles(m).reduce((sum, file) => sum + file.size, 0),
           tier,
           ramTooLow: !hasRam,
           installed,
           download: jobProgress(`model:${m.id}`),
-          features: { mtp: m.mtp, dflash: !!m.dflash, vision: !!m.mmproj, forceVisionOnCpu: !!m.forceVisionOnCpu },
-          dflashInstalled: !!m.dflash && existsSync(engine.modelPath(m.dflash.localName)),
+          features: {
+            mtp: m.mtp,
+            dflash: !!m.dflash,
+            dflashLabel: m.dflash?.specType === "draft-dflash2" ? "DFlash-2" : "DFlash",
+            vision: !!m.mmproj,
+            forceVisionOnCpu: !!m.forceVisionOnCpu,
+          },
+          dflashActive: dflash(m),
+          dflashInstalled: installedDrafts.has(m),
           dflashDownload: jobProgress(`dflash:${m.id}`),
           mtpUpdateBytes: mtpState === "old" && m.main.mtpPatch ? m.main.mtpPatch.patchBytes : null,
           mtpUpdate: mtpPatchProgress(`mtp:${m.id}`),
-          minBudgetMiB: engine.minBudgetMiB(m, vision(m), dflash && !!m.dflash),
+          minBudgetMiB: engine.minBudgetMiB(m, vision(m), dflash(m)),
           comfortBudgetGb: comfortBudgetGb(m),
           freesBytes: filesToDelete(m).reduce((sum, file) => sum + statSync(file).size, 0),
         };
@@ -731,7 +742,7 @@ export default function contribute(server: PluginServerContext) {
         ? model.dflash
           ? [model.dflash]
           : []
-        : [model.main, ...(model.ple ? [model.ple] : []), ...(model.mmproj ? [model.mmproj] : []), ...(model.lora ? [model.lora] : [])];
+        : modelFiles(model);
     if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
     dropReplaced(files);
     const wanted = files.map((f) => ({ url: hfUrl(f), dest: engine.modelPath(f.localName), size: f.size, sha256: f.sha256 }));

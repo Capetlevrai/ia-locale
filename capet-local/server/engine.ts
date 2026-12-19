@@ -149,6 +149,10 @@ export function makePlan(
       speculative = model.mtp ? "mtp" : "none";
       break;
     default:
+      if (dflashReady && model.dflash?.defaultOn) {
+        speculative = "dflash";
+        break;
+      }
       // Automatic: no MTP on AMD cards. Vulkan reallocates its compute buffer on the first
       // request and the driver can keep it outside the card (llama.cpp #30688). With ROCm,
       // same model and driver, MTP writes faster (16 -> 21 tok/s) but reads prompts 4x
@@ -237,13 +241,23 @@ export function moeOffload(model: CatalogModel, budgetMiB: number, vision: boole
   return !!model.moe && gpuOnlyCtx(model, budgetMiB, vision, dflash) < moeCtxOf(model);
 }
 
+function denseOffloadCtxOf(model: CatalogModel): number {
+  return model.denseOffloadCtx ?? 32768;
+}
+
+function denseOffload(model: CatalogModel, budgetMiB: number, vision: boolean, dflash: boolean): boolean {
+  return !!model.denseOffload && gpuOnlyCtx(model, budgetMiB, vision, dflash) < denseOffloadCtxOf(model);
+}
+
 /** Context that fits in a VRAM budget. An estimate: llama.cpp --fit decides at launch. */
 export function estimateCtx(model: CatalogModel, budgetMiB: number, vision: boolean, dflash: boolean): number {
+  if (denseOffload(model, budgetMiB, vision, dflash)) return denseOffloadCtxOf(model);
   return moeOffload(model, budgetMiB, vision, dflash) ? moeCtxOf(model) : gpuOnlyCtx(model, budgetMiB, vision, dflash);
 }
 
 /** Smallest budget that holds the model with the minimum context. */
 export function minBudgetMiB(model: CatalogModel, vision: boolean, dflash: boolean): number {
+  if (model.denseOffload) return Math.max(10 * 1024, (model.minVramGb - 2) * 1024);
   if (model.moe) {
     const projector = vision && model.mmproj ? Math.ceil(model.mmproj.size / MIB) : 0;
     return MOE_GPU_MIB + projector + OVERHEAD_MIB + Math.ceil((moeCtxOf(model) * model.kvKiBPerToken) / 1024);
@@ -312,6 +326,13 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): strin
     } else {
       args.push("--fit", "on", "--fit-target", String(marginMiB), "--fit-ctx", String(MIN_CTX));
     }
+  } else if (model.denseOffload) {
+    // Leave GPU layers unset so --fit can move overflow layers to RAM.
+    if (offload || plan.ctx !== null) {
+      args.push("-c", String(plan.ctx ?? denseOffloadCtxOf(model)), "--fit", "on", "--fit-target", String(marginMiB));
+    } else {
+      args.push("--fit", "on", "--fit-target", String(marginMiB), "--fit-ctx", String(MIN_CTX));
+    }
   } else if (model.moe && (offload || plan.ctx !== null)) {
     // MoE: the context is fixed and --fit moves expert weights to the CPU until
     // `marginMiB` stays free. Attention stays on the GPU (12 GB card: 101 -> 133 tok/s with MTP).
@@ -337,7 +358,7 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): strin
     args.push("--spec-type", "draft-mtp", "--spec-draft-n-max", String(model.mtpDraftMax ?? 3), "-ctkd", kv, "-ctvd", kv);
   } else if (plan.speculative === "dflash" && model.dflash) {
     args.push(
-      "--spec-type", "draft-dflash",
+      "--spec-type", model.dflash.specType ?? "draft-dflash",
       "--spec-draft-n-max", String(model.dflash.draftMax),
       "-md", modelPath(model.dflash.localName),
       "-ngld", "999",
@@ -681,13 +702,20 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
 
     // One automatic retry with less VRAM if the engine dies for lack of memory.
     // Qwen4 (Engram + MTP draft compute) peaks ~550-650 MiB over --fit's projection (measured at 16/12/10/8 GB Windows + WSL2 Linux).
-    const fitUnaccounted = amdTight || isMetal ? 0 : FIT_UNACCOUNTED_MIB + (hasPle(plan.model) ? 650 : 0);
+    // DFlash-2 (b13494): --fit logs "failed to measure the memory of the extra model, fitting without it",
+    // so we reserve the draft weights + ~512 MiB KV/compute headroom in marginMiB to avoid OOM on first request.
+    const dflashUnaccounted = plan.speculative === "dflash" && plan.model.dflash ? Math.ceil(plan.model.dflash.size / MIB) + 512 : 0;
+    const fitUnaccounted = (amdTight || isMetal ? 0 : FIT_UNACCOUNTED_MIB + (hasPle(plan.model) ? 650 : 0)) + dflashUnaccounted;
     for (;;) {
       const marginMiB = budgetMiB !== null && freeBefore !== null ? Math.max(512, freeBefore - budgetMiB + fitUnaccounted - adjustMiB) : 1024;
-      const offload = !isMetal && plan.ctx === null && budgetMiB !== null && moeOffload(plan.model, budgetMiB, visionOnGpu(plan), plan.speculative === "dflash");
+      const offload = !isMetal && plan.ctx === null && budgetMiB !== null &&
+        (moeOffload(plan.model, budgetMiB, visionOnGpu(plan), plan.speculative === "dflash") ||
+          denseOffload(plan.model, budgetMiB, visionOnGpu(plan), plan.speculative === "dflash"));
       if (offload && !status.notice) {
-        const ctxK = Math.round((plan.ctx ?? moeCtxOf(plan.model)) / 1024);
-        status.notice = `Une partie du modèle tourne sur le processeur pour garder ${ctxK}K de contexte (modèle MoE : la vitesse reste bonne).`;
+        const ctxK = Math.round((plan.model.denseOffload ? denseOffloadCtxOf(plan.model) : moeCtxOf(plan.model)) / 1024);
+        status.notice = plan.model.denseOffload
+          ? `Certaines couches passent en RAM pour garder ${ctxK}K de contexte. Le processeur peut ralentir la génération.`
+          : `Une partie du modèle tourne sur le processeur pour garder ${ctxK}K de contexte (modèle MoE : la vitesse reste bonne).`;
       }
       if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
       const outcome = await launch(plan, marginMiB, freeBefore, offload, pin, calibrate ? key : "", superseded);

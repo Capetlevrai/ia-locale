@@ -49,7 +49,7 @@ export interface ModelStatus {
   ramTooLow?: boolean;
   installed: boolean;
   download: Progress | null;
-  features: { mtp: boolean; dflash: boolean; vision: boolean; forceVisionOnCpu?: boolean };
+  features: { mtp: boolean; dflash: boolean; dflashLabel?: "DFlash" | "DFlash-2"; vision: boolean; forceVisionOnCpu?: boolean };
   /** Smallest VRAM budget (MiB) that holds this model with the current vision/DFlash choice and a 16K context. */
   minBudgetMiB: number;
   /**
@@ -60,6 +60,7 @@ export interface ModelStatus {
   /** Disk space deleting this model gives back (a projector shared with another model stays). */
   freesBytes: number;
   dflashInstalled: boolean;
+  dflashActive: boolean;
   dflashDownload: Progress | null;
   /** Non-null when an installed GGUF has an older built-in MTP that can be patched in place. */
   mtpUpdateBytes?: number | null;

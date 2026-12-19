@@ -206,7 +206,11 @@ export interface CatalogModel {
   /** Optional LoRA adapter applied via `--lora-scaled` (e.g. AtomicChat 102 MB uncensored LoRA on Mac 24 GB). */
   lora?: HfFile & { scale: number };
   /** DFlash draft model. DFlash and vision cannot run together. */
-  dflash?: HfFile & { draftMax: number };
+  dflash?: HfFile & { draftMax: number; specType?: "draft-dflash" | "draft-dflash2"; defaultOn?: boolean };
+  /** Allow --fit to spill dense layers to RAM with mmap. */
+  denseOffload?: boolean;
+  /** Target context when dense layers spill to RAM (default 32768). */
+  denseOffloadCtx?: number;
   /** Only shown on Apple Silicon Macs (unified memory profiles like Mac 24 GB UD-IQ2_S). */
   appleOnly?: boolean;
   mtp: boolean;
@@ -267,10 +271,9 @@ export interface CatalogMcp {
 
 export const RUNTIME = {
   /**
-   * llama.cpp b12977 (v1.1.1, 2026-12-04). Previous: b12503 (2026-11-18). Adds Qwen4-35B-A3B
-   * support (PR #33626), --ple engram table loading (#31185), and --lazy-mode for SSD mmap.
+   * llama.cpp b13494 adds Muse Glimmer 1.5 with DFlash-2 and vision (PR #35153).
    */
-  tag: "b12977",
+  tag: "b13494",
   repo: "ggml-org/llama.cpp",
   /**
    * CUDA on NVIDIA (Blackwell, compute 12.x, needs the CUDA 13 build), Vulkan on AMD and
@@ -420,7 +423,88 @@ const SWIFT_MMPROJ: HfFile = {
   localName: "mmproj-Swift-1.5-Qwen3.8-27B-F16.gguf",
 };
 
+const MUSE_GLIMMER_REVISION = "1491ead86f7115fd71108463163dbe4382e749d1";
+const MUSE_GLIMMER_SAMPLING = { temp: 1.0, topP: 0.95, topK: 64, minP: 0.0 };
+const MUSE_GLIMMER_COMPAT = { ...QWEN_COMPAT };
+const MUSE_GLIMMER_DFLASH: NonNullable<CatalogModel["dflash"]> = {
+  repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+  file: "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+  revision: MUSE_GLIMMER_REVISION,
+  size: 1883987232,
+  sha256: "06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9",
+  localName: "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+  draftMax: 15,
+  specType: "draft-dflash2",
+  defaultOn: true,
+};
+const MUSE_GLIMMER_MMPROJ: HfFile = {
+  repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+  file: "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+  revision: MUSE_GLIMMER_REVISION,
+  size: 1664293824,
+  sha256: "117d56155de6e58119cc05d29ec1a7a9870c27430ec519648c3323bd3179a629",
+  localName: "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+};
+
 export const MODELS: CatalogModel[] = [
+  {
+    id: "muse-glimmer-1.5-30b-24",
+    label: "Muse Glimmer 1.5 30B — 24 Go",
+    technical: "Meta / Unsloth · Muse Glimmer 1.5 30B (dense + DFlash-2) · UD-Q4_K_XL",
+    description: "UD-Q4_K_XL (14,6 Go), conversion quasi sans perte du QAT INT4, avec décodeur spéculatif DFlash-2 Q4_K_M (1,75 Go). Le cache KV très léger (~7 Kio/token) permet un long contexte sur 24 Go de VRAM.",
+    // Measured 2026-12-19 on RTX 4090 (24 GB) + 32 GB RAM (llama.cpp b13494 CUDA 12.4, q8_0 KV, --reasoning-format auto):
+    // Without DFlash (128K ctx): 54.1 tok/s decode, 1211 tok/s prompt, 15.9 GiB VRAM.
+    // With DFlash-2 (draftMax 15, 528K ctx via --fit): 214.5 tok/s decode (4.0x), 912.5 tok/s prompt, 38.1% draft acc, 21.5 GiB VRAM (22.1 GiB peak), 2.1 GiB RAM. Clean TS + tool calls.
+    main: {
+      repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+      file: "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+      revision: MUSE_GLIMMER_REVISION,
+      size: 15686273120,
+      sha256: "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa",
+      localName: "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+    },
+    dflash: MUSE_GLIMMER_DFLASH,
+    mmproj: MUSE_GLIMMER_MMPROJ,
+    mtp: false,
+    recommendedVramGb: 23,
+    minVramGb: 19,
+    kvKiBPerToken: 7,
+    reasoningFormat: "auto",
+    sampling: MUSE_GLIMMER_SAMPLING,
+    ompCompat: MUSE_GLIMMER_COMPAT,
+    reasoningEfforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "muse-glimmer-1.5-30b-16",
+    label: "Muse Glimmer 1.5 30B — 16 Go (hybride RAM)",
+    technical: "Meta / Unsloth · Muse Glimmer 1.5 30B (dense + DFlash-2) · UD-IQ3_XXS",
+    description: "UD-IQ3_XXS (12,2 Go), le plus compact des Q3, de meilleure qualité que les Q2, avec DFlash-2 Q4_K_M (1,75 Go). Quelques couches passent automatiquement en RAM si nécessaire (32 Go de RAM conseillés).",
+    // Measured 2026-12-19 on RTX 4090 (16 GB sim via --fit-target, ~14.3 GiB budget) + 9800X3D + 32 GB RAM (llama.cpp b13494, 32K ctx, mmap, DFlash-2 draftMax 15):
+    // 82.1 tok/s decode, 540.7 tok/s prompt, 36.5% draft acc, 14.3 GiB VRAM delta (14.8 GiB peak), 14.1 GiB RAM. Clean TS + reasoning + tool calls.
+    main: {
+      repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+      file: "Muse-Glimmer-1.5-30B-UD-IQ3_XXS.gguf",
+      revision: MUSE_GLIMMER_REVISION,
+      size: 13124419872,
+      sha256: "918bf98a2073289dae48e07bfcd3de764140a68ae1fda41e472cc99328ad4de1",
+      localName: "Muse-Glimmer-1.5-30B-UD-IQ3_XXS.gguf",
+    },
+    dflash: MUSE_GLIMMER_DFLASH,
+    mmproj: MUSE_GLIMMER_MMPROJ,
+    mtp: false,
+    denseOffload: true,
+    denseOffloadCtx: 32768,
+    loadMode: "mmap",
+    forceVisionOnCpu: true,
+    recommendedVramGb: 16,
+    minVramGb: 14,
+    minRamGb: 24,
+    kvKiBPerToken: 7,
+    reasoningFormat: "auto",
+    sampling: MUSE_GLIMMER_SAMPLING,
+    ompCompat: MUSE_GLIMMER_COMPAT,
+    reasoningEfforts: ["low", "medium", "high", "xhigh"],
+  },
   {
     id: "qwen4-35b-a3b-24",
     label: "Qwen4 35B-A3B — 24 Go",

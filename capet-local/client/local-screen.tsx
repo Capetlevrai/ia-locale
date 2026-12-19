@@ -103,6 +103,8 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
 
   const lastTurn = stats.data ? latestTurn(stats.data.agents) : null;
   const selected = s.models.find((m) => m.id === values.modelId) ?? null;
+  const draftLabel = selected?.features.dflashLabel ?? "DFlash";
+  const dflashActive = !!selected?.dflashActive;
   // An agent can ask for another downloaded model than the one chosen here.
   const loaded = s.models.find((m) => m.id === s.engine.modelId) ?? null;
   const mcpEnabled = (id: string, fallback: boolean) => values.mcp[id] ?? fallback;
@@ -306,8 +308,8 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
           <SettingsSelect<Speculative>
             label="Accélération"
             hint={
-              values.speculative === "dflash"
-                ? "DFlash : environ +20 % de vitesse, mais l'agent ne voit plus les images."
+              dflashActive || (selected.features.dflash && (!selected.features.mtp || values.speculative === "dflash"))
+                ? `${draftLabel} accélère la génération de texte. Pour activer la vision, choisissez « Aucune ».`
                 : "MTP : le modèle devine plusieurs mots d'un coup. Plus rapide, même qualité. En automatique, il reste coupé sur les cartes AMD, qu'il ralentit pour l'instant."
             }
             value={values.speculative}
@@ -315,14 +317,14 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
               { value: "auto", label: "Automatique" },
               { value: "none", label: "Aucune" },
               ...(selected.features.mtp ? [{ value: "mtp" as const, label: "MTP" }] : []),
-              ...(selected.features.dflash ? [{ value: "dflash" as const, label: "DFlash (texte seulement)" }] : []),
+              ...(selected.features.dflash ? [{ value: "dflash" as const, label: `${draftLabel} (texte seulement)` }] : []),
             ]}
             onValueChange={(speculative) => save({ speculative })}
           />
-          {values.speculative === "dflash" && !selected.dflashInstalled && (
+          {selected.features.dflash && values.speculative === "dflash" && !selected.dflashInstalled && (
             <SettingsAction
-              label="Module DFlash"
-              hint={progressText(selected.dflashDownload) ?? "Petit modèle d'accélération, environ 1,1 Go."}
+              label={`Module ${draftLabel}`}
+              hint={progressText(selected.dflashDownload) ?? "Modèle auxiliaire pour le décodage spéculatif."}
               actionLabel={selected.dflashDownload?.state === "running" ? "Annuler" : "Télécharger"}
               onPress={() =>
                 selected.dflashDownload?.state === "running"
@@ -335,18 +337,18 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
             <SettingsSwitch
               label="Comprendre les images"
               hint={
-                values.speculative === "dflash"
-                  ? "Indisponible avec DFlash."
+                dflashActive
+                  ? `Indisponible avec ${draftLabel}.`
                   : values.visionOnCpu || selected.features.forceVisionOnCpu
                     ? "Sur le processeur : aucune VRAM en plus."
-                    : "Utilise environ 1 Go de VRAM en plus."
+                    : "Le projecteur de vision utilise de la VRAM supplémentaire."
               }
-              value={values.vision && values.speculative !== "dflash"}
-              disabled={values.speculative === "dflash"}
+              value={values.vision && !dflashActive}
+              disabled={dflashActive}
               onValueChange={(vision) => save({ vision })}
             />
           )}
-          {selected.features.vision && values.vision && values.speculative !== "dflash" && (
+          {selected.features.vision && values.vision && !dflashActive && (
             <SettingsSwitch
               label="Vision sur le processeur"
               hint={
