@@ -337,6 +337,16 @@ const MISTRAL5_SAMPLING = { temp: 1.0, topP: 1.0, topK: 0, minP: 0.005 };
 /** AtomicChat's Mistral 5 (NemoChonk-Nano-95B-A7B-Preview) repo, pinned for exact size & SHA-256. */
 const NEMOCHONK_BASE_REVISION = "33135485d074dfb14ae97e65f0c42b35b320fa89";
 
+/** Official ggml-org Q8_0 vision projector for Mistral 5 NemoChonk (1.70 GiB, runs on CPU to keep MoE experts in VRAM). */
+const MISTRAL5_MMPROJ: HfFile = {
+  repo: "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+  file: "mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+  revision: "48991d10ec5bf9742ac5f36964b3109b393728db",
+  size: 1827190752,
+  sha256: "8684b6ce25ab0206fb4fdcf61d491ad9ae9d685c5f0282b580aee67778061345",
+  localName: "mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+};
+
 /**
  * Unsloth's Qwen4-35B-A3B repo, pinned so sizes and SHA-256 hashes stay exact.
  * 2026-12-07 (`252c8a4e`): official Qwen4 MTP weights update in shard 1 (+19.1% on RTX 4090
@@ -655,12 +665,13 @@ export const MODELS: CatalogModel[] = [
   {
     id: "mistral5-nemochonk-95b-24-q3km",
     label: "Mistral 5 (NemoChonk 95B-A7B) — 24 Go (32 Go RAM)",
-    technical: "AtomicChat · Mistral 5 NemoChonk-Nano 95B-A7B (MoE hybride) · Q3_K_M",
+    technical: "AtomicChat · Mistral 5 NemoChonk-Nano 95B-A7B (MoE hybride + vision CPU) · Q3_K_M",
     description:
-      "Modèle 95B (6,7B actifs) en Q3_K_M (44,3 Go, qualité 3-bit propre en code ; les quants 2-bit dégradent les 512 experts) : ~19,1 Go sur le GPU et ~21,1 Go en RAM mmap (~36–42 tok/s sur RTX 4090 + 9800X3D), contexte 64K. Nécessite 32 Go de RAM et llama.cpp PR #35028.",
-    // Measured 2026-12-17 on RTX 4090 (24 GB) + 32 GB RAM + Ryzen 7 9800X3D (llama.cpp PR #35028 6393bdb, CUDA 13.1 + AVX-512, 32K/64K ctx, q8_0 KV, --load-mode mmap, --fit on --fit-target 1536):
-    // 36.0-41.8 tok/s decode, 41/41 GPU layers (24 MoE overflowing), 19.09 GiB CUDA0 model + 170-340 MiB KV + 54 MiB RS (22.1 GiB total VRAM), 21.10 GiB physical RAM / 22.43 GiB commit.
-    // Verified clean TypeScript TetrisBoard code generation (canPlace, rotateClockwise, clearFullLines) + [THINK]...[/THINK] reasoning + tool calling via bundled mistralai-NemoChonk.jinja.
+      "Modèle 95B (6,7B actifs) en Q3_K_M (44,3 Go, qualité 3-bit propre) avec vision Q8_0 sur processeur (0 Go de VRAM en plus) : ~38–42 tok/s sur RTX 4090 + 9800X3D, contexte 64K, directement sur llama.cpp b13494 officiel. Nécessite 32 Go de RAM.",
+    // Measured 2026-12-19 on RTX 4090 (24 GB) + 32 GB RAM + Ryzen 7 9800X3D (official llama.cpp b13494 CUDA 12.4, 64K ctx, q8_0 KV, --load-mode mmap, --fit on --fit-target 1536):
+    // Baseline: 39.2 tok/s decode, 21.8 GiB VRAM delta (22.5 GiB total), 18.9 GiB RAM.
+    // With vision Q8_0 on CPU (--no-mmproj-offload): 38.1 tok/s text / 49.1 tok/s vision (0 MiB extra VRAM, verified clean OCR).
+    // Speculative tested (kept off until PR #35025 GDP rollback & DFlash-2 GGUF land): MTP MXFP4 d1 = 30.2 tok/s GPU (80.8% acc) / 25.2 tok/s CPU (85.9% acc); ngram-mod = 32.8 tok/s (14.4% acc) — GDP checkpoint restores currently outweigh acceptance gain on 24 GB hybrid.
     main: {
       repo: "AtomicChat/NemoChonk-Nano-95B-A7B-Preview-GGUF",
       file: "NemoChonk-Nano-95B-A7B-Preview-Q3_K_M/NemoChonk-Nano-95B-A7B-Preview-Q3_K_M.gguf",
@@ -669,13 +680,14 @@ export const MODELS: CatalogModel[] = [
       sha256: "2aa9ec382b285157a400cc46cc219fb787c8f80e2df9d83e6e0afe3b2da75b2d",
       localName: "NemoChonk-Nano-95B-A7B-Preview-Q3_K_M.gguf",
     },
+    mmproj: MISTRAL5_MMPROJ,
+    forceVisionOnCpu: true,
     mtp: false,
     moe: true,
     moeCtx: 65536,
     loadMode: "mmap",
     reasoningFormat: "auto",
     chatTemplateFile: "mistralai-NemoChonk.jinja",
-    runtimeTag: "pr35028",
     recommendedVramGb: 24,
     minVramGb: 20,
     minRamGb: 28,
