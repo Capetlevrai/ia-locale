@@ -424,6 +424,8 @@ const SWIFT_MMPROJ: HfFile = {
 };
 
 const MUSE_GLIMMER_REVISION = "1491ead86f7115fd71108463163dbe4382e749d1";
+/** AtomicChat's abliterated Muse Glimmer 1.5 30B repo, pinned for exact size & SHA-256. */
+const MUSE_GLIMMER_UNCENSORED_REVISION = "be02fed9b4b2145d47068a2589e4cfcfef374b56";
 const MUSE_GLIMMER_SAMPLING = { temp: 1.0, topP: 0.95, topK: 64, minP: 0.0 };
 const MUSE_GLIMMER_COMPAT = { ...QWEN_COMPAT };
 const MUSE_GLIMMER_DFLASH: NonNullable<CatalogModel["dflash"]> = {
@@ -683,6 +685,60 @@ export const MODELS: CatalogModel[] = [
     reasoningEfforts: ["low", "high", "max"],
   },
   // --- Uncensored (abliterated) models. Last in the list: never the recommended one. ---
+  {
+    id: "muse-glimmer-1.5-30b-uncensored-24",
+    label: "Muse Glimmer 1.5 30B non censuré — 24 Go",
+    technical: "AtomicChat · Muse Glimmer 1.5 30B Uncensored (dense + DFlash-2) · Q4_K_M",
+    description: "Répond aussi aux demandes que les autres modèles refusent. Q4_K_M (15,8 Go) avec décodeur spéculatif DFlash-2 (1,75 Go) et vision simultanée partagés avec Muse Glimmer 1.5.",
+    main: {
+      repo: "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
+      file: "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf",
+      revision: MUSE_GLIMMER_UNCENSORED_REVISION,
+      size: 16935315808,
+      sha256: "bb4b690104688c195ea1ff9bc8eb8ba6db5fe8a5c8cd27a86df30193ed6365c9",
+      localName: "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf",
+    },
+    // Abliteration edits the language model refusal direction only: shares DFlash-2 & vision projector.
+    dflash: MUSE_GLIMMER_DFLASH,
+    mmproj: MUSE_GLIMMER_MMPROJ,
+    mtp: false,
+    recommendedVramGb: 23,
+    minVramGb: 20,
+    kvKiBPerToken: 7,
+    reasoningFormat: "auto",
+    sampling: MUSE_GLIMMER_SAMPLING,
+    ompCompat: MUSE_GLIMMER_COMPAT,
+    reasoningEfforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "muse-glimmer-1.5-30b-uncensored-16",
+    label: "Muse Glimmer 1.5 30B non censuré — 16 Go (hybride RAM)",
+    technical: "AtomicChat · Muse Glimmer 1.5 30B Uncensored (dense + DFlash-2) · IQ3_XXS",
+    description: "Répond aussi aux demandes que les autres modèles refusent. IQ3_XXS (10,4 Go, le plus petit Q3, sans descendre en Q2) avec DFlash-2 (1,75 Go) et délestage RAM automatique si besoin.",
+    main: {
+      repo: "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
+      file: "Muse-Glimmer-1.5-30B-Uncensored-IQ3_XXS.gguf",
+      revision: MUSE_GLIMMER_UNCENSORED_REVISION,
+      size: 11142406176,
+      sha256: "b4ffe46457d1746c25765d3e11732c4930bfbd653edaed261f45892078d55b12",
+      localName: "Muse-Glimmer-1.5-30B-Uncensored-IQ3_XXS.gguf",
+    },
+    dflash: MUSE_GLIMMER_DFLASH,
+    mmproj: MUSE_GLIMMER_MMPROJ,
+    mtp: false,
+    denseOffload: true,
+    denseOffloadCtx: 32768,
+    loadMode: "mmap",
+    forceVisionOnCpu: true,
+    recommendedVramGb: 16,
+    minVramGb: 14,
+    minRamGb: 24,
+    kvKiBPerToken: 7,
+    reasoningFormat: "auto",
+    sampling: MUSE_GLIMMER_SAMPLING,
+    ompCompat: MUSE_GLIMMER_COMPAT,
+    reasoningEfforts: ["low", "medium", "high", "xhigh"],
+  },
   {
     id: "qwen4-35b-a3b-uncensored-16-24",
     label: "Qwen4 35B-A3B non censuré — 16 et 24 Go",
