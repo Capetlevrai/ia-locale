@@ -1,13 +1,16 @@
 import { execCommand } from "@getpaseo/plugin/server";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { isRocm, ROCM, RUNTIME, type RuntimeVariant } from "./catalog";
+import { isRocm, ORTARIA_RUNTIME, ROCM, RUNTIME, type RuntimeVariant } from "./catalog";
 import { jobProgress, startJob } from "./download";
 import { EXE, IS_MAC, IS_WINDOWS, paths } from "./paths";
 
 const JOB_KEY = "runtime";
+const ORTARIA_JOB_KEY = "runtime-ortaria";
 const SERVER = `llama-server${EXE}`;
 const ORTARIA_SERVER = `ds4-server${EXE}`;
+const ORTARIA_REQUIRED_FILES = [ORTARIA_SERVER, "cublas64_13.dll", "cublasLt64_13.dll", join("assets", "hotlist.txt")];
 const WINDOWS_TAR = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
 
 /** Where the engine of this variant is published. */
@@ -31,16 +34,19 @@ function cudaVersionOf(entry: string, prefix: string): number {
   return m ? Number.parseFloat(m[1]) : 0;
 }
 
+function hasOrtariaBundle(dir: string): boolean {
+  return ORTARIA_REQUIRED_FILES.every((rel) => existsSync(join(dir, rel)));
+}
+
 /** Path to llama-server (or ds4-server for Ortaria) for this GPU, or null when not installed.
- *  When `preferredTag` is set (e.g. "ortaria-win-sm89" or "pr35028"), looks in `paths.runtime`. */
+ *  When `preferredTag` is set (e.g. "ortaria-win-v1" or "pr35028"), looks in `paths.runtime`. */
 export function findServerExe(variant: RuntimeVariant, preferredTag?: string, engineType: "llama" | "ortaria" = "llama"): string | null {
   if (engineType === "ortaria") {
     const override = process.env.CAPET_ORTARIA_BIN?.trim();
     if (override && existsSync(override)) return override;
-    const tag = preferredTag ?? "ortaria-win-sm89";
+    const tag = preferredTag ?? ORTARIA_RUNTIME.dirName;
     for (const dir of [join(paths.runtime, tag), join(paths.runtime, `${tag}-${variant}`)]) {
-      const candidate = join(dir, ORTARIA_SERVER);
-      if (existsSync(candidate)) return candidate;
+      if (hasOrtariaBundle(dir)) return join(dir, ORTARIA_SERVER);
     }
     return null;
   }
@@ -63,6 +69,62 @@ export function findServerExe(variant: RuntimeVariant, preferredTag?: string, en
 
 export function runtimeDownload() {
   return jobProgress(JOB_KEY);
+}
+
+export function ortariaRuntimeDownload() {
+  return jobProgress(ORTARIA_JOB_KEY);
+}
+
+function sha256File(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+export async function installOrtariaRuntime(): Promise<void> {
+  if (!IS_WINDOWS || process.arch !== "x64") {
+    throw new Error("Le moteur Ortaria Turbo est uniquement disponible sous Windows x64 NVIDIA.");
+  }
+  const dir = join(paths.runtime, ORTARIA_RUNTIME.dirName);
+  if (hasOrtariaBundle(dir)) return;
+
+  const staging = join(paths.runtime, "_download_ortaria");
+  mkdirSync(staging, { recursive: true });
+  const zipDest = join(staging, ORTARIA_RUNTIME.asset);
+  // startJob skips existing destinations: verify any leftover archive before reusing it.
+  if (existsSync(zipDest)) {
+    const actual = await sha256File(zipDest).catch(() => "");
+    if (actual !== ORTARIA_RUNTIME.sha256) rmSync(zipDest, { force: true });
+  }
+
+  const url = `https://github.com/${ORTARIA_RUNTIME.repo}/releases/download/${ORTARIA_RUNTIME.tag}/${ORTARIA_RUNTIME.asset}`;
+  await startJob(
+    ORTARIA_JOB_KEY,
+    "Moteur Ortaria Turbo (CUDA)",
+    [{ url, dest: zipDest, size: ORTARIA_RUNTIME.size, sha256: ORTARIA_RUNTIME.sha256 }],
+    async () => {
+      const tmpDir = join(paths.runtime, `${ORTARIA_RUNTIME.dirName}.tmp`);
+      rmSync(tmpDir, { recursive: true, force: true });
+      mkdirSync(tmpDir, { recursive: true });
+      await execCommand(WINDOWS_TAR, ["-xf", zipDest, "-C", tmpDir], { timeout: 300_000 });
+      if (!hasOrtariaBundle(tmpDir)) {
+        rmSync(tmpDir, { recursive: true, force: true });
+        throw new Error("Archive Ortaria incomplète (ds4-server.exe, cuBLAS 13 ou hotlist.txt manquant).");
+      }
+      rmSync(dir, { recursive: true, force: true });
+      renameSync(tmpDir, dir);
+      rmSync(staging, { recursive: true, force: true });
+    },
+  );
+
+  const progress = jobProgress(ORTARIA_JOB_KEY);
+  if (progress?.state !== "done" || !hasOrtariaBundle(dir)) {
+    throw new Error(progress?.error ?? "L'installation du moteur Ortaria Turbo a échoué.");
+  }
 }
 
 /** Asset sizes from the GitHub release, so progress covers both archives from the start. */

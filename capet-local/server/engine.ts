@@ -281,10 +281,10 @@ function isOrtaria(model: Pick<CatalogModel, "engine">): boolean {
   return model.engine === "ortaria";
 }
 
-function buildOrtariaArgs(plan: EnginePlan): string[] {
+function buildOrtariaArgs(plan: EnginePlan, cacheExpertsOverride?: number): string[] {
   const { model } = plan;
   const ctx = plan.ctx ?? model.ortaria?.ctx ?? 32768;
-  const cacheExperts = model.ortaria?.cacheExperts ?? 6500;
+  const cacheExperts = cacheExpertsOverride ?? model.ortaria?.cacheExperts ?? 6500;
   const args = [
     "--cuda",
     "-m", modelPath(model.main.localName),
@@ -604,9 +604,10 @@ async function launch(
   pin: Pin,
   calibrationKey: string,
   superseded: () => boolean,
+  ortariaExpertsOverride?: number,
 ): Promise<"ok" | "memory" | "error"> {
   const ortaria = isOrtaria(plan.model);
-  const args = ortaria ? buildOrtariaArgs(plan) : [...buildArgs(plan, marginMiB, offload), ...pin.args];
+  const args = ortaria ? buildOrtariaArgs(plan, ortariaExpertsOverride) : [...buildArgs(plan, marginMiB, offload), ...pin.args];
   const spawnEnv = ortaria ? buildOrtariaEnv(plan, pin.env) : pin.env;
   const logName = ortaria ? "ds4-server.log" : "llama-server.log";
   const log = createWriteStream(join(paths.logs, logName), { flags: "w" });
@@ -774,6 +775,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     let adjustMiB = calibrate ? storedAdjust(key) : 0;
     let recalibrated = false;
     let memoryRetried = false;
+    let ortariaExperts = plan.model.ortaria?.cacheExperts ?? 6200;
     const pin = await pinTo(plan, gpuInfo);
 
     // One automatic retry with less VRAM if the engine dies for lack of memory.
@@ -794,7 +796,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
           : `Une partie du modèle tourne sur le processeur pour garder ${ctxK}K de contexte (modèle MoE : la vitesse reste bonne).`;
       }
       if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
-      const outcome = await launch(plan, marginMiB, freeBefore, offload, pin, calibrate ? key : "", superseded);
+      const outcome = await launch(plan, marginMiB, freeBefore, offload, pin, calibrate ? key : "", superseded, isOrtaria(plan.model) ? ortariaExperts : undefined);
       if (superseded()) {
         // The next load resets the status and stops whatever this one left running.
         throw new Superseded("Chargement remplacé par un autre.");
@@ -837,6 +839,13 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         saveCalibration(key, 0);
         status.state = "starting";
         status.error = null;
+        continue;
+      }
+      if (outcome === "memory" && isOrtaria(plan.model) && ortariaExperts > 5600) {
+        ortariaExperts = Math.max(5600, ortariaExperts - 300);
+        status.notice = `VRAM juste pour Ortaria : passage automatique à ${ortariaExperts} experts en VRAM pour garder le contexte 128K.`;
+        status.state = "starting";
+        await new Promise((resolve) => setTimeout(resolve, 1500));
         continue;
       }
       if (outcome === "memory" && !memoryRetried && budgetMiB !== null && budgetMiB - RETRY_STEP_MIB >= minMiB) {

@@ -277,6 +277,16 @@ export interface CatalogMcp {
   env?: Record<string, string>;
 }
 
+export const ORTARIA_RUNTIME = {
+  repo: "Capetlevrai/ia-locale",
+  tag: "runtime-ortaria-win-v1",
+  asset: "ortaria-win-v1.zip",
+  dirName: "ortaria-win-v1",
+  size: 458381408,
+  sizeMb: 438,
+  sha256: "0bc6faff320e849ceb471f3892f99618298fc2111e35daa13168cfc7c9d85acc",
+} as const;
+
 export const RUNTIME = {
   /**
    * llama.cpp b13494 adds Muse Glimmer 1.5 with DFlash-2 and vision (PR #35153).
@@ -675,10 +685,10 @@ export const MODELS: CatalogModel[] = [
     label: "Mistral 5 Turbo (Ortaria) — 24 Go (32 Go RAM)",
     technical: "Ortaria · Mistral 5 NemoChonk-Nano 95B-A7B (ds4-server CUDA + MTP-2) · Q3K-GPTQ · sans vision",
     description:
-      "Moteur natif Windows CUDA Ortaria (ds4-server) avec tampon DMA 30,9 Mio et MTP-2 : contexte 128K (~90–125 tok/s, jusqu'à 134 tok/s en 8K) sur RTX 4090 + 32 Go RAM, 0 lecture SSD (sans vision). Pour la vision, utilise le profil llama.cpp juste en dessous.",
-    // Measured 2026-12-21 on RTX 4090 (24 GB) + 32 GB RAM + Ryzen 7 9800X3D (native Windows CUDA sm_89 ds4-server.exe, 30.9 MiB DMA bounce buffer, MTP-2, 0 SSD reads):
+      "Moteur natif Windows CUDA Ortaria (ds4-server, téléchargé en 1 clic) avec tampon DMA 30,9 Mio et MTP-2 : contexte 128K (~94–121 tok/s, 84,8 tok/s à 112K remplis) vérifié sur RTX 4090 + 32 Go RAM, 0 lecture SSD (sans vision). RTX 3090/5090 incluses (expérimental). Pour la vision, utilise le profil llama.cpp juste en dessous.",
+    // Measured 2026-12-21 on RTX 4090 (24 GB) + 32 GB RAM + Ryzen 7 9800X3D (native Windows CUDA ds4-server.exe, 30.9 MiB DMA bounce buffer, MTP-2, 0 SSD reads):
     // 8K ctx (6700 experts): 105.8 tok/s CSV (TTFT 0.61s), 107.9 tok/s Story FR, 134.5 tok/s Copy, 2.77s recall (180 tags), 18-20s cold load.
-    // 128K ctx (5900 experts, 21.8 GiB VRAM, 2.4 GiB free): 90.2 tok/s CSV, 93.6 tok/s Story FR, 117.1 tok/s Copy, 60K-token needle recall exact in 44s (1366 tok/s prefill).
+    // 128K ctx (6200 experts, 22.6 GiB VRAM, 1.9 GiB free): 94.0 tok/s CSV, 97.7 tok/s Story FR, 120.8 tok/s Copy, 84.8 tok/s at 112K filled.
     main: {
       repo: "OrtariaCore/NemoChonk-Nano-95B-Q3K-GPTQ-GGUF",
       file: "nano-q8d-q3k-opt.gguf",
@@ -688,7 +698,7 @@ export const MODELS: CatalogModel[] = [
       localName: "NemoChonk-Nano-95B-Q3K-GPTQ-Ortaria.gguf",
     },
     engine: "ortaria",
-    runtimeTag: "ortaria-win-sm89",
+    runtimeTag: ORTARIA_RUNTIME.dirName,
     ortaria: {
       cacheExperts: 6200,
       ctx: 131072,
@@ -699,8 +709,8 @@ export const MODELS: CatalogModel[] = [
     moe: true,
     moeCtx: 131072,
     recommendedVramGb: 24,
-    minVramGb: 22,
-    minRamGb: 28,
+    minVramGb: 24,
+    minRamGb: 30,
     kvKiBPerToken: 1,
     sampling: MISTRAL5_SAMPLING,
     ompCompat: MISTRAL5_COMPAT,

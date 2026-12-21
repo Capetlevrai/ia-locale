@@ -16,7 +16,7 @@ import {
   type Status,
 } from "./shared/rpc";
 import { localSettings, LocalSettingsSchema, type Backend, type LocalSettings } from "./shared/settings";
-import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ROCM, RUNTIME, type CatalogModel, type HfFile, type RuntimeVariant } from "./server/catalog";
+import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ORTARIA_RUNTIME, ROCM, RUNTIME, type CatalogModel, type HfFile, type RuntimeVariant } from "./server/catalog";
 import { cancelJob, diskFree, diskSpaceProblem, hfUrl, isRunning, jobProgress, startJob } from "./server/download";
 import { cancelMtpPatch, isMtpPatchRunning, mtpPatchProgress, probeMtpState, startMtpPatchJob } from "./server/mtp-graft";
 import * as engine from "./server/engine";
@@ -25,7 +25,7 @@ import * as stats from "./server/stats";
 import { detectGpu, findOmp, hasNpx, ompVersion, rocmCard } from "./server/hardware";
 import { LOCAL_MODEL_ID, OMP_CLOUD_KEYS, OMP_CONFIG, writeOmpConfig } from "./server/omp";
 import { GATEWAY_PORT, paths, PROVIDER_ID } from "./server/paths";
-import { findServerExe, installRuntime, runtimeDownload, runtimeLabel } from "./server/runtime";
+import { findServerExe, installOrtariaRuntime, installRuntime, ortariaRuntimeDownload, runtimeDownload, runtimeLabel } from "./server/runtime";
 import { latestRelease } from "./server/update";
 import { VERSION } from "./shared/version";
 
@@ -106,15 +106,74 @@ export default function contribute(server: PluginServerContext) {
     return { variant: wanted, wanted };
   }
 
+  function ortariaEligible(card: GpuInfo | null, ramGb: number): boolean {
+    return (
+      process.platform === "win32" &&
+      process.arch === "x64" &&
+      card?.vendor === "nvidia" &&
+      Math.round(card.vramTotalMiB / 1024) >= 24 &&
+      ramGb >= 30
+    );
+  }
+
+  /** Unified model download (RPC + /capet/ admin): installs & verifies Ortaria runtime BEFORE fetching 45.7 GB GGUF. */
+  async function startModelDownload(model: CatalogModel, part: "model" | "dflash" | "mtp" = "model"): Promise<{ ok: boolean; message?: string; files?: string[] }> {
+    if (part === "mtp") {
+      const res = startModelMtpPatch(model);
+      return { ...res, files: res.ok ? [model.main.localName] : undefined };
+    }
+    const ramGb = Math.round(totalmem() / 1024 ** 3);
+    if (model.minRamGb && ramGb < model.minRamGb) {
+      return { ok: false, message: `${model.label} demande au moins 32 Go de RAM (${ramGb} Go détectés sur ce PC).` };
+    }
+    if (model.engine === "ortaria") {
+      const card = await gpu();
+      if (!ortariaEligible(card, ramGb)) {
+        return { ok: false, message: `${model.label} demande Windows x64, une carte NVIDIA 24 Go et au moins 32 Go de RAM.` };
+      }
+    }
+    const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : modelFiles(model);
+    if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
+    dropReplaced(files);
+    const wanted = files.map((f) => ({ url: hfUrl(f), dest: engine.modelPath(f.localName), size: f.size, sha256: f.sha256 }));
+    const problem = diskSpaceProblem(wanted);
+    if (problem) return { ok: false, message: problem };
+
+    const launchModelJob = () => {
+      void startJob(`${part}:${model.id}`, part === "dflash" ? `DFlash ${model.label}` : model.label, wanted);
+    };
+
+    if (model.engine === "ortaria" && part === "model") {
+      const card = await gpu();
+      const variant = card ? await runtimeVariant(card) : ("cuda-12.4" as RuntimeVariant);
+      if (!findServerExe(variant, model.runtimeTag, "ortaria")) {
+        void installOrtariaRuntime()
+          .then(() => {
+            if (findServerExe(variant, model.runtimeTag, "ortaria")) launchModelJob();
+          })
+          .catch(() => {});
+        return { ok: true, files: [ORTARIA_RUNTIME.asset, ...files.map((f) => f.localName)] };
+      }
+    }
+    launchModelJob();
+    return { ok: true, files: files.map((f) => f.localName) };
+  }
+
   /** The engine for this card, and Vulkan with ROCm: it takes over when ROCm can't serve. */
   async function installEngines(card: GpuInfo): Promise<RuntimeVariant> {
+    const { values } = await readSettings();
+    const selected = findModel(values.modelId);
+    if (selected?.engine === "ortaria") {
+      await installOrtariaRuntime();
+      return await runtimeVariant(card);
+    }
     const wanted = await runtimeVariant(card);
     if (isRocm(wanted) && !findServerExe("vulkan")) await installRuntime("vulkan");
     await installRuntime(wanted);
     // Vulkan was serving while ROCm downloaded: unload it, so the next call loads the engine
     // that is now installed instead of staying on Vulkan under a ROCm label.
     const loaded = engine.currentPlan();
-    if (loaded && engine.isReady() && loaded.variant !== (await engineVariant(card, (await readSettings()).values.backend)).variant) await engine.stop();
+    if (loaded && engine.isReady() && loaded.variant !== (await engineVariant(card, values.backend)).variant) await engine.stop();
     return wanted;
   }
   // Short enough for the sidebar's live VRAM meter, which polls the status.
@@ -479,30 +538,21 @@ export default function contribute(server: PluginServerContext) {
       const { modelId, part = "model" } = body as { modelId?: string; part?: "model" | "dflash" | "mtp" };
       const model = findModel(modelId ?? null);
       if (!model) throw new Error(`Modèle inconnu : ${modelId}`);
-      if (part === "mtp") {
-        const res = startModelMtpPatch(model);
-        if (!res.ok) throw new Error(res.message ?? "Patch MTP impossible");
-        return { started: true, files: [model.main.localName] };
-      }
-      const files =
-        part === "dflash"
-          ? model.dflash
-            ? [model.dflash]
-            : []
-          : modelFiles(model);
-      dropReplaced(files);
-      void startJob(
-        `${part}:${model.id}`,
-        model.label,
-        files.map((f) => ({ url: hfUrl(f), dest: engine.modelPath(f.localName), size: f.size, sha256: f.sha256 })),
-      );
-      return { started: true, files: files.map((f) => f.localName) };
+      const res = await startModelDownload(model, part);
+      if (!res.ok) throw new Error(res.message ?? "Téléchargement impossible");
+      return { started: true, files: res.files ?? [] };
     }
     if (method === "POST" && path === "install-runtime") {
       const card = await gpu();
       if (!card) throw new Error(NO_GPU);
+      const { values } = await readSettings();
+      const selected = findModel(values.modelId);
       const variant = await installEngines(card);
-      return { installed: !!findServerExe(variant), download: runtimeDownload() };
+      const isOrt = selected?.engine === "ortaria";
+      return {
+        installed: !!findServerExe(variant, selected?.runtimeTag, selected?.engine ?? "llama"),
+        download: isOrt ? ortariaRuntimeDownload() : runtimeDownload(),
+      };
     }
     if (method === "POST" && path === "pause") {
       paused = true;
@@ -660,9 +710,9 @@ export default function contribute(server: PluginServerContext) {
     };
     const visibleModels = MODELS.filter((m) => {
       if (m.appleOnly && card?.vendor !== "apple" && values.modelId !== m.id && !modelInstalled(m)) return false;
-      // Ortaria requires a separately installed ds4-server binary: hide it from new users
-      // who don't have the runtime so they can never download 45 GB and hit a missing-binary error.
-      if (m.engine === "ortaria" && !findServerExe(wanted, m.runtimeTag, "ortaria") && values.modelId !== m.id) return false;
+      // Ortaria Turbo is shown only on eligible Windows x64 NVIDIA >= 24 GB VRAM / >= 32 GB RAM PCs
+      // (or if already selected/installed), so unsupported hardware never downloads 45.7 GB needlessly.
+      if (m.engine === "ortaria" && !ortariaEligible(card, ramGb) && values.modelId !== m.id && !modelInstalled(m)) return false;
       return true;
     });
     const fitsRecommended = (m: CatalogModel) => vramGb >= m.recommendedVramGb && ramOk(m) && appleUnifiedFits(m);
@@ -701,19 +751,19 @@ export default function contribute(server: PluginServerContext) {
     const selectedEngine = selected?.engine ?? "llama";
     const runtimeInstalled = !!findServerExe(wanted, selectedTag, selectedEngine);
     const activeVariant = runtimeInstalled ? ((engine.isReady() ? engine.currentPlan()?.variant : null) ?? variant) : wanted;
-    const activeTag = engine.isReady() ? engine.currentPlan()?.model.runtimeTag : selectedTag;
-    const activeEngine = engine.isReady() ? (engine.currentPlan()?.model.engine ?? "llama") : selectedEngine;
+    const activeTag = selectedTag ?? (engine.isReady() ? engine.currentPlan()?.model.runtimeTag : undefined);
+    const activeEngine = selectedEngine;
 
     return {
       gpu: card,
       runtime: {
         // Vulkan serving while ROCm is still to install: offer ROCm.
         installed: runtimeInstalled,
-        // Installed: the engine that serves right now, else the one the next load will use.
+        // Installed: reflects the selected model's required engine cleanly.
         label: runtimeLabel(activeVariant, activeTag, activeEngine),
-        sizeMb: RUNTIME.downloadMb(wanted),
-        download: runtimeDownload(),
-        rocm: ((family) => (family === null ? null : ROCM.isDefault(family) ? ("default" as const) : ("option" as const)))(card ? ROCM.familyFor(card) : null),
+        sizeMb: activeEngine === "ortaria" ? ORTARIA_RUNTIME.sizeMb : RUNTIME.downloadMb(wanted),
+        download: activeEngine === "ortaria" ? ortariaRuntimeDownload() : runtimeDownload(),
+        rocm: activeEngine === "ortaria" ? null : ((family) => (family === null ? null : ROCM.isDefault(family) ? ("default" as const) : ("option" as const)))(card ? ROCM.familyFor(card) : null),
       },
       omp: { installed: !!ompInfo.command, version: ompInfo.version },
       node: npx,
@@ -789,28 +839,11 @@ export default function contribute(server: PluginServerContext) {
     return buildStatus();
   });
 
-  server.handle(downloadModelRpc, ({ modelId, part }) => {
+  server.handle(downloadModelRpc, async ({ modelId, part }) => {
     const model = findModel(modelId);
     if (!model) return { ok: false, message: "Modèle inconnu" };
-    if (part === "mtp") return startModelMtpPatch(model);
-    const ramGb = Math.round(totalmem() / 1024 ** 3);
-    if (model.minRamGb && ramGb < model.minRamGb) {
-      return { ok: false, message: `${model.label} demande au moins 32 Go de RAM (${ramGb} Go détectés sur ce PC).` };
-    }
-    const files =
-      part === "dflash"
-        ? model.dflash
-          ? [model.dflash]
-          : []
-        : modelFiles(model);
-    if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
-    dropReplaced(files);
-    const wanted = files.map((f) => ({ url: hfUrl(f), dest: engine.modelPath(f.localName), size: f.size, sha256: f.sha256 }));
-    // Said now, in plain words, rather than a download that « starts » and fails at once.
-    const problem = diskSpaceProblem(wanted);
-    if (problem) return { ok: false, message: problem };
-    void startJob(`${part}:${modelId}`, part === "dflash" ? `DFlash ${model.label}` : model.label, wanted);
-    return { ok: true };
+    const res = await startModelDownload(model, part);
+    return { ok: res.ok, message: res.message };
   });
 
   server.handle(deleteModelRpc, async ({ modelId }) => {

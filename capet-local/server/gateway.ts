@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { StringDecoder } from "node:string_decoder";
 import { ENGINE_PORT, GATEWAY_PORT } from "./paths";
 import { nudge, shouldNudge, shouldStop, stopResponse, stopText, trailingRepeat } from "./loopguard";
 import { callStarted, callTimings, type CallHandle, type LlamaTimings } from "./stats";
@@ -404,6 +405,7 @@ function proxyOrtariaChat(upstreamRes: IncomingMessage, res: ServerResponse, onA
   res.writeHead(200, outHeaders);
 
   const MARKER = "[TOOL_CALLS]";
+  const utf8 = new StringDecoder("utf8");
   let lineBuf = "";
   let inToolBuf = false;
   let toolBuf = "";
@@ -516,12 +518,13 @@ function proxyOrtariaChat(upstreamRes: IncomingMessage, res: ServerResponse, onA
 
   upstreamRes.on("data", (chunk: Buffer) => {
     onActivity();
-    lineBuf += chunk.toString("utf8");
+    lineBuf += utf8.write(chunk);
     const lines = lineBuf.split(/\r?\n/);
     lineBuf = lines.pop() ?? "";
     for (const line of lines) handleLine(line);
   });
   upstreamRes.on("end", () => {
+    lineBuf += utf8.end();
     if (lineBuf.trim()) handleLine(lineBuf);
     if (inToolBuf) flushToolBuf(true);
     res.end();
