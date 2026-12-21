@@ -111,9 +111,9 @@ Le cache KV FP8 + clés d'indexeur DSA de Mistral 5 est très compact (~`2,53 Gi
 
 - **Forces** : vitesse record absolue sur RTX 4090 24 Go + 32 Go RAM (**`105,8` CSV / `107,9` Story FR / `134,5` Copy tok/s**, TTFT `0,61 s`, chargement `18–20 s`), binaire C/CUDA autonome léger, zéro Python, **0 lecture SSD en inférence** sur 32 Go RAM.
 - **Limites** :
-  - **Pas de vision Mistral 5** (pas de projecteur Pixtral intégré).
+  - **Pas encore de vision Mistral 5** (vérifié sur `OrtariaCore/NemoChonk-3090` le 2026-12-21, `HEAD a024b16` du 19/12 : pas encore de support Pixtral poussé ; à surveiller pour une mise à jour dès qu'elle sort).
   - **Quantification Q3_K-GPTQ** (plus compressée que MXFP4 natif).
-  - Nécessite notre portage Windows maintenu à part (l'upstream est Linux-first).
+  - Nécessite notre portage Windows compilé (`ds4-server.exe` dans `CapetLocal\runtime\ortaria-win-sm89\`). Dans `ia-locale`, le profil Ortaria reste **masqué automatiquement** si ce binaire n'est pas installé, afin qu'aucun nouvel utilisateur ne puisse télécharger 45,7 Go et tomber sur une erreur de binaire manquant.
 
 ---
 
@@ -257,7 +257,15 @@ hf download jesdga/Mistral-5-Nano-Basalt Mistral-5-Nano-Preview-MXFP4.basalt --l
 
 ---
 
-## 7. Guide de décision rapide pour de futures comparaisons IA
+## 7. Stratégie moteur pour `ia-locale` & guide pour futures comparaisons IA
+
+### Politique de stabilité (zéro bug pour les nouveaux utilisateurs)
+
+1. **`llama.cpp b13494` reste la valeur sûre par défaut** pour tous les modèles et tous les utilisateurs (NVIDIA, AMD, Intel, Mac) : binaire officiel auto-téléchargé, zéro compilation, vision + DFlash-2 simultanés, et **+36 % plus rapide en prefill 128K** sur Muse Glimmer 1.5 que NInfer-all.
+2. **`Ortaria Turbo` (`ds4-server.exe`) est l'accélérateur optionnel dédié à Mistral 5 128K** : sur RTX 4090 + 32 Go RAM, le gain est massif (`94–121 tok/s` en 128K, `84,8 tok/s` à 112K remplis, contre `56,7 tok/s` sur `llama.cpp`). Le profil reste **invisible pour les nouveaux utilisateurs** tant que le binaire `ortaria-win-sm89` n'est pas installé localement.
+3. **`NInfer-all`** et **`Basalt v0.10.0`** sont suivis et documentés ici comme références (NInfer-all brille sur Muse Glimmer NVFP4 +32 % en génération code et sur Mistral 5 avec 64 Go+ RAM ; Basalt est la référence absolue sur NVIDIA Blackwell `sm_120`/`sm_121`).
+
+### Protocole pour de futures comparaisons IA
 
 Lorsqu'une IA est chargée de comparer ou re-tester ces moteurs sur ce PC :
 

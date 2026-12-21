@@ -658,7 +658,13 @@ export default function contribute(server: PluginServerContext) {
       const neededMiB = Math.ceil((gpuMain + (m.mmproj?.size ?? 0) + (m.lora?.size ?? 0)) / (1024 * 1024)) + 2048;
       return card.vramTotalMiB >= neededMiB;
     };
-    const visibleModels = MODELS.filter((m) => !m.appleOnly || card?.vendor === "apple" || values.modelId === m.id || modelInstalled(m));
+    const visibleModels = MODELS.filter((m) => {
+      if (m.appleOnly && card?.vendor !== "apple" && values.modelId !== m.id && !modelInstalled(m)) return false;
+      // Ortaria requires a separately installed ds4-server binary: hide it from new users
+      // who don't have the runtime so they can never download 45 GB and hit a missing-binary error.
+      if (m.engine === "ortaria" && !findServerExe(wanted, m.runtimeTag, "ortaria") && values.modelId !== m.id) return false;
+      return true;
+    });
     const fitsRecommended = (m: CatalogModel) => vramGb >= m.recommendedVramGb && ramOk(m) && appleUnifiedFits(m);
     const recommendedModel = visibleModels.find(fitsRecommended);
     const installedDrafts = new Set(MODELS.filter((m) => m.dflash && existsSync(engine.modelPath(m.dflash.localName))));
