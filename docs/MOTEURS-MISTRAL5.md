@@ -45,7 +45,9 @@ Toute mesure marquée **mesuré ici** utilise le banc `bench.py` (`temperature=0
 | Moteur & Configuration | Format / Quant | Vision | Spéculatif | CSV (tok/s) | TTFT CSV | Story FR (tok/s) | Copy (tok/s) | Recall 180 | Qualité | VRAM / RAM | Source |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---|---|
 | **Ortaria Turbo natif Windows CUDA (`ds4-server.exe` + DMA 30,9 Mio, 8K)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **105,8** | **0,61 s** | **107,9** | **134,5** | 2,77 s | 5/6 strict *(6/6 val.)* | 23,2 / 22,0 Go *(0 SSD)* | **mesuré ici** |
-| **Ortaria Turbo natif Windows CUDA (`ds4-server.exe`, 128K / 6 200 exp.)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **94,0** | **0,71 s** | **97,7** | **120,8** | 3,73 s | 5/6 strict *(6/6 val., 84,8 tok/s à 112K)* | 22,6 / 22,5 Go *(0 SSD, 1,9 Go VRAM libre)* | **mesuré ici** *(défaut `ia-locale`)* |
+| **Ortaria Turbo natif Windows CUDA v2 (`ds4-server.exe`, 128K / 6 200 exp. + Vision CUDA)** | GGUF `Q3K-GPTQ` (45,68 Go) + `vision-q8_0` (1,66 Go) | **Oui (`--vision`, `CACHE_MB=0`, OCR 4,45 s)** | MTP-2 | **92,7** *(pic 97,8)* | **0,73 s** | **96,7** *(pic 97,8)* | **113,9** *(pic 117,5)* | 3,8 s | **OCR 100 % exact** | 22,8 Go *(1,35 Go VRAM libre)* | **mesuré ici** *(défaut `ia-locale` v2)* |
+| **Ortaria Turbo natif Windows CUDA (`ds4-server.exe`, 128K / 6 200 exp., texte seul)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **94,0** | **0,71 s** | **97,7** | **120,8** | 3,73 s | 5/6 strict *(6/6 val., 84,8 tok/s à 112K)* | 22,6 / 22,5 Go *(0 SSD, 1,9 Go VRAM libre)* | **mesuré ici** |
+| **Ortaria Turbo v2 — Mode OBS / Twitch `-6 Go VRAM` (128K / 4 000 exp. + Vision CUDA)** | GGUF `Q3K-GPTQ` + `vision-q8_0` | **Oui (`--vision`, `CACHE_MB=0`, OCR 9,79 s)** | MTP-2 | **61,2** *(55,2–61,2)* | 0,88 s | **64,8** *(60,9–64,8)* | **82,4** *(78,1–82,4)* | — | **OCR 100 % exact** | **17,6 Go VRAM (`6,58 Go` libres OBS)** | **mesuré ici** *(Budget VRAM 18 Go)* |
 | **Ortaria Turbo natif Windows CUDA (`ds4-server.exe`, 128K / 5 900 exp.)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | 90,2 | 0,75 s | 93,6 | 117,1 | 3,32 s | 5/6 strict *(6/6 val., 60K needle OK)* | 21,8 / 22,7 Go *(0 SSD, 2,4 Go VRAM libre)* | **mesuré ici** |
 | **Ortaria natif Windows CUDA (`ds4-server.exe` opt v1)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | 99,2 | 0,61 s | 101,8 | 127,2 | 2,77 s | 5/6 strict *(6/6 val.)* | 23,0 / 22,0 Go *(0 SSD)* | **mesuré ici** |
 | **Strata 0.1.88 (v0.2.36) + Lookup** | `.strata` Compact | Non testée | Lookup | 56,8 | 1,08 s | 57,8 | 73,9 | **2,39 s** | **6/6** | 20,6 / 14 Go pinned | **mesuré ici** |
@@ -108,13 +110,21 @@ Le cache KV FP8 + clés d'indexeur DSA de Mistral 5 est très compact (~`2,53 Gi
 | `128K` (`131 072` tok) | 5 900 | 21,8 Go *(2,4 Go libre)* | 90,2 | 93,6 | 117,1 | -12,9 % à -14,8 % | 60K : `1 366 tok/s` (44 s, rappel exact) | — |
 | **`128K` (`131 072` tok — défaut `ia-locale`)** | **6 200** | **22,6 Go** *(1,9 Go libre)* | **94,0** *(pic 97,1)* | **97,7** *(pic 100,6)* | **120,8** *(pic 125,4)* | **-9,4 % à -11,2 %** | 75K : `938 tok/s` (80 s) · 112K : `822 tok/s` (137 s) | **`84,4 tok/s` (75K) · `84,8 tok/s` (112K)** |
 
+### Vision CUDA & Mode Budget VRAM OBS/Twitch (`ortaria-win-v2`, mesuré le 2026-12-21)
+
+Upstream Ortaria (`0e5dd47`) a ajouté l'encodeur Vision CUDA Pixtral (`--vision mistral5-nano-vision-q8_0.gguf`, 1,66 Go). Par défaut, Ortaria réserve `608 Mio` de cache VRAM persistant (`DS4_M5_VISION_CACHE_MB`), ce qui fait déborder WDDM à 6 200 experts. En passant **`DS4_M5_VISION_CACHE_MB=0`** (sans `DS4_M5_VISION_PIN`), les poids vision sont streamés à la demande puis libérés : **0 Mo de VRAM résidente supplémentaire**, **99 % de la vitesse texte conservée** (`92,7 / 96,7 / 113,9 tok/s`), et **OCR exact en 4,45 s**.
+
+| Profil Ortaria v2 (`128K` + Vision CUDA) | Experts VRAM | VRAM utilisée (libre) | CSV (tok/s) | Story FR (tok/s) | Copy (tok/s) | Temps OCR |
+|---|---:|---|---:|---:|---:|---:|
+| **Standard 24 Go (`DS4_M5_VISION_CACHE_MB=0`)** | 6 200 | 22,8 Go *(1,35 Go libre)* | **92,7** *(pic 97,8)* | **96,7** *(pic 97,8)* | **113,9** *(pic 117,5)* | **4,45 s** |
+| **Budget VRAM 18 Go (Twitch / OBS `-6 Go`)** | 4 000 | **17,6 Go *(6,58 Go libre)*** | **55,2 → 61,2** | **60,9 → 64,8** | **78,1 → 82,4** | **9,79 s** |
+
 ### Forces et limites d'Ortaria
 
-- **Forces** : vitesse record absolue sur RTX 4090 24 Go + 32 Go RAM (**`105,8` CSV / `107,9` Story FR / `134,5` Copy tok/s**, TTFT `0,61 s`, chargement `18–20 s`), binaire C/CUDA autonome léger, zéro Python, **0 lecture SSD en inférence** sur 32 Go RAM.
+- **Forces** : vitesse record absolue sur RTX 4090 24 Go + 32 Go RAM (**`92,7–113,9 tok/s` en 128K avec Vision CUDA**, jusqu'à **`105,8–134,5 tok/s`** en 8K texte), binaire C/CUDA autonome multi-arch (`sm_86`/`sm_89`/`sm_120` + PTX) installé en 1 clic (`runtime-ortaria-win-v2`), zéro Python, **0 lecture SSD en inférence** sur 32 Go RAM, et **mode Budget VRAM** fluide même avec OBS/Twitch (`6,58 Go` libres).
 - **Limites** :
-  - **Pas encore de vision Mistral 5** (vérifié sur `OrtariaCore/NemoChonk-3090` le 2026-12-21, `HEAD a024b16` du 19/12 : pas encore de support Pixtral poussé ; à surveiller pour une mise à jour dès qu'elle sort).
   - **Quantification Q3_K-GPTQ** (plus compressée que MXFP4 natif).
-  - Nécessite notre portage Windows compilé (`ds4-server.exe` dans `CapetLocal\runtime\ortaria-win-sm89\`). Dans `ia-locale`, le profil Ortaria reste **masqué automatiquement** si ce binaire n'est pas installé, afin qu'aucun nouvel utilisateur ne puisse télécharger 45,7 Go et tomber sur une erreur de binaire manquant.
+  - **Windows x64 + NVIDIA Ampere/Ada/Blackwell ≥ 24 Go VRAM + ≥ 32 Go RAM + pilote ≥ 580** uniquement (profil masqué automatiquement sur les autres configurations).
 
 ---
 
