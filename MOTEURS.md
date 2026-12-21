@@ -1,10 +1,12 @@
 # Moteurs d'inférence suivis
 
-Le plugin tourne sur **llama.cpp**, et sur lui seul. Cette page suit quatre autres moteurs
-(Strata, PolyStrata, Basalt, Maya) pour savoir si l'un d'eux mérite un jour d'être proposé en
+Le plugin tourne sur **llama.cpp**, et sur lui seul. Cette page suit huit autres moteurs
+(Strata, PolyStrata, Basalt, Maya, RustingStrata, TensorFold, **Ortaria** et **NInfer-all**) pour savoir si l'un d'eux mérite un jour d'être proposé en
 option. **Aucun n'est installé, téléchargé ni lancé par le plugin ou par l'installateur.**
 
-Dernière mise à jour : 2026-12-04. Ces projets sortent une version presque chaque jour : un
+Dernière mise à jour : 2026-12-21.
+
+Pour la fiche technique détaillée et reproductible dédiée à **Mistral 5 (`NemoChonk-Nano-95B-A7B`)** comparant **Ortaria**, **NInfer-all**, **Strata** et **llama.cpp** sur notre PC de référence (RTX 4090 24 Go, Ryzen 7 9800X3D, 32 Go RAM, Windows 11), voir [`docs/MOTEURS-MISTRAL5.md`](docs/MOTEURS-MISTRAL5.md). Ces projets sortent une version presque chaque jour : un
 chiffre de plus d'une semaine est probablement dépassé.
 
 Chaque chiffre de cette page porte sa source :
@@ -24,6 +26,8 @@ Le modèle de référence est Qwen4 35B-A3B, celui que le plugin conseille par d
 | [Strata](https://github.com/Niko1221/Strata) | v0.2.26 (2026-12-04) | Oui, depuis cette version | Annoncé pour les GGUF Unsloth (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS) ; conversion et Engram à vérifier | NVIDIA depuis les GTX 10, AMD RX 6000 à 9000, Intel Arc sous Linux, Mac | Non | **Prochain à mesurer** : le seul qui couvre presque le même matériel que llama.cpp |
 | [Basalt](https://github.com/jesdga95/basalt) | v0.6.2 (2026-12-02) | Sur la branche principale seulement, pas encore dans une version | Non : son propre fichier `.basalt` de 42,3 Gio, à convertir | NVIDIA RTX 50 et DGX Spark, rien d'autre | Non | Hors plugin (une seule famille de cartes) ; à essayer sur un portable RTX 5080 |
 | [Maya](https://github.com/mw00/project-maya) | v1.1.94 (2026-12-04) | Non | Sans objet | Sans objet | Non | À surveiller seulement |
+| [Ortaria (`ds4-server`)](https://github.com/OrtariaCore/NemoChonk-3090) | Portage natif Windows CUDA `sm_89` (2026-12-21) | Non (spécialisé Mistral 5 / MoE) | Non : GGUF `Q3K-GPTQ` dédié (`45,68 Go`) + `hotlist.txt` | NVIDIA CUDA (Linux natif ; portage Windows compilé ici) | Oui, RTX 4090 (Mistral 5) | **Candidat vitesse #1 pour Mistral 5** (`99–127 tok/s`), pas de vision Mistral 5 |
+| [NInfer-all](https://github.com/iamwavecut/ninfer-all) | `2026-12-21.5` (Windows CUDA 13.4) | Oui (doc : `589,6 tok/s` médiane / `672,7` pic sur 4090) | Non : conteneur `.ninfer` v4 tout-en-un (`56,91 Go` MXFP4 pour Mistral 5) | NVIDIA Pascal → Blackwell (Windows + Linux, binaires officiels) | En cours (RTX 4090, Mistral 5) | **Candidat complet #1** : MXFP4 + Vision Pixtral overlay (`0,1 Go` VRAM) + MTP-2 + LoRA uncensored |
 
 Les quatre sont sous licence MIT et parlent l'API OpenAI et l'API Anthropic en local. Strata
 est le tronc (créé le 2026-09-24) ; Basalt en est un fork, Maya en est issu, PolyStrata
@@ -266,3 +270,94 @@ Liste au 2026-12-04, dans l'ordre.
    après un long prompt disparaît.
 5. **Une Radeon** : aucun de ces moteurs n'a de chiffre Qwen4 vérifié sur une carte AMD sous
    Windows.
+
+## Mistral 5 Nano, essais du 19 décembre 2026
+
+Windows, RTX 4090 24 Gio, Ryzen 7 9800X3D, 32 Gio de RAM. Même fichier
+NemoChonk-Nano-95B-A7B-Preview-Q3_K_M.gguf, 8 threads, sans MTP.
+Texte de prose répétitif de RustingStrata, 128 tokens en entrée, 256 demandés en sortie,
+décodage glouton, trois passes successives. Les moteurs ont leurs propres chronomètres.
+
+| Moteur | Décodage moyen | Min–max |
+|---|---:|---:|
+| llama.cpp b13494 CUDA, /completion, contexte 8192, fit-target 512, cache_prompt désactivé | 49,2 tok/s | 38,6–54,5 |
+| [RustingStrata c8fcf10](https://github.com/RustingStudio/RustingStrata/tree/c8fcf10) compilé en release, bench --gpu --backend vulkan --pp 128 --tg 256 --reps 3 --threads 8 --vram-margin 512 | 39,8 tok/s | 29,5–45,3 |
+
+RustingStrata préchauffe le prompt et mesure 431 tok/s en lecture. llama.cpp mesure
+10,8 puis 166,6 et 184,5 tok/s. Le préchauffage diffère. Les sorties ne sont pas
+vérifiées token par token. Ne pas extrapoler au code ni aux longs contextes.
+Le binaire RustingStrata v1.8.6 publié refuse cette architecture.
+
+[Strata 0.2.35](https://github.com/Niko1221/Strata/releases/tag/v0.2.35) demande
+des poids .strata. Le [moteur GGUF source](https://github.com/Niko1221/Strata/tree/1503ce9/engine/src/nemochonk)
+compilé pour SM89 avec CUDA 13.1 et MSVC 14.51 (contrôle de version CUDA forcé,
+lecture Windows par blocs de 1 Mio) annonce 41,67 Gio d’experts côté hôte.
+Essai arrêté sous pression mémoire avant mesure. Compact et DMTP-5 restent à tester
+séparément. [PolyStrata](https://github.com/simplexai-labs/PolyStrata/pull/872)
+et [Maya](https://huggingface.co/peasantsmith/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF)
+n’ont pas été chronométrés.
+
+### Strata Compact natif et DMTP-5, 19 décembre 2026
+
+Essais séparés du GGUF ci-dessus. [Compact et DMTP-5](https://huggingface.co/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata)
+vérifiés par SHA-256. Strata 0.2.35, moteur ncx CUDA 13 0.1.85 sous Windows.
+Allocation automatique échouée dans cudaMallocHost. Réglages fonctionnels
+`serve --ram-gib 12 --vram-gib 22 --ctx 8192 --prefix-cache 0`, NCX_TMAX=512.
+Sans spéculation, --spec 0. Avec recherche de répétitions, --spec 1.
+Pour la dernière ligne, ajout de --dmtp5 et NCX_SPEC_MTP=1, sélection adaptative des propositions.
+Le journal confirme le chargement du module, sans isoler son taux d’acceptation.
+
+Décode en tok/s, moyenne de trois passes puis moyenne des deux dernières entre parenthèses.
+Même suite d’identifiants en entrée, température 0, 256 tokens générés par passe,
+sans réutilisation du préfixe. Contrôle llama.cpp b13494 en 8K, 8 threads, fit-target 512.
+Les chronomètres sont propres à chaque moteur. Les poids diffèrent entre moteurs.
+
+| Configuration | Complétion Python | Consigne Python (raisonnement) | Prose répétitive |
+|---|---:|---:|---:|
+| llama.cpp Q3_K_M | 53,4 (57,0) | 49,3 (55,7) | 52,1 (56,9) |
+| Compact simple | 65,8 (73,5) | 51,7 (51,8) | 62,1 (62,4) |
+| Compact + répétitions | 65,1 (73,1) | 52,3 (52,5) | 96,1 (98,1) |
+| Compact + répétitions + DMTP-5 | 55,7 (60,6) | 46,5 (45,7) | 84,8 (84,4) |
+
+Les 12 complétions contiennent la même fonction de fusion d’intervalles, vérifiée sur cinq cas.
+La consigne conversationnelle consomme les 256 tokens principalement en réflexion.
+Un seul exercice par colonne. Pas de conclusion sur la qualité générale, les outils ou la vision.
+Retenir Compact sans DMTP-5 comme candidat à tester sur des tâches agent longues.
+
+### TensorFold 1.4.7 et DFlash-2, 20 décembre 2026
+
+Sur RTX 4090 (SM 8.9), les 16 modules CUDA NemoChonk de la version
+[1.4.7](https://github.com/ashhart/TensorFold/tree/beb7f1f4e40e79d7f48c9b83ca36cf10a0d9a082)
+ont été compilés en fatbin avec CUDA 13.1 et chargés par le pilote. MSVC 14.51,
+contrôle de version de nvcc forcé pour cet essai isolé. Le noyau nc_df2_norm
+a donné 49 152 valeurs BF16 identiques à la référence NumPy sur 16 lignes synthétiques
+et le poids layers.0.input_layernorm.weight du [drafter](https://huggingface.co/TensorFold/NemoChonk-Nano-95B-A7B-DFlash2).
+Ce test unitaire ne mesure ni une génération ni la qualité du modèle.
+
+Le [backend CUDA](https://github.com/ashhart/TensorFold/blob/v1.4.7/zig/src/families/nemochonk/cuda/serve_engine.zig#L11-L16)
+utilise un checkpoint natif. Aucun chemin GGUF Q3_K_M ou Q4_K_M identifié pour ce modèle.
+Le [chargeur](https://github.com/ashhart/TensorFold/blob/v1.4.7/zig/src/families/nemochonk/cuda/weights.zig#L320-L329)
+alloue les deux matrices MXFP4 et leurs échelles sur GPU pour tous les experts.
+Les [paramètres officiels](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/params.json)
+donnent 28 × 512 × 2 × 4096 × 768 × (1/2 + 1/32) = 47 915 728 896 octets,
+soit 44,625 Gio pour les seuls experts. La carte dispose de 24 Gio.
+[Myelin Day-0](https://github.com/ashhart/TensorFold/blob/v1.4.7/docs/myelin.md#day-0-admission)
+limite les MoE à 256 experts par couche et exige des experts dans chaque couche.
+Aucune mesure de débit TensorFold possible sur cette configuration. Réévaluer quand
+le backend NemoChonk proposera une répartition RAM/VRAM adaptée.
+
+### Ortaria (ds4-server) et NInfer-all — 21 décembre 2026
+
+Les fiches techniques complètes, architectures mémoire (contrainte WDDM 50 % RAM épinglée sur 32 Go),
+support vision / MTP / LoRA et commandes reproductibles pour **Ortaria** et **NInfer-all** sont
+documentés dans [docs/MOTEURS-MISTRAL5.md](docs/MOTEURS-MISTRAL5.md).
+
+Résumé rapide sur RTX 4090 24 Go + Ryzen 7 9800X3D + 32 Go RAM (Windows 11, ctx=8192) :
+
+- **Ortaria natif Windows CUDA (ds4-server.exe, MTP-2, 6 700 experts VRAM)** — *mesuré ici* :
+  **99,2 tok/s** (CSV, TTFT  ,61 s), **101,8 tok/s** (story FR), **127,2 tok/s** (copy), chargement
+  complet en 17–20 s. Pas de vision Mistral 5. Optimisation CUDA approfondie en cours.
+- **NInfer-all (2026-12-21.5, Windows CUDA 13.4, .ninfer v4 MXFP4)** — *doc projet (mesure locale en cours)* :
+  binaire Windows officiel sans compilation, **MXFP4 natif**, **vision Pixtral en overlay ( ,1 Go VRAM)**,
+  **MTP-2 + lookup 8-gram**, **adaptateur LoRA OpenUncensored à la requête**, partage CPU AVX2 + GPU DMA.
+  Annoncé sur RTX 4090 Linux à 101,9–119,7 tok/s (experts RAM, 136 tok/s avec AVX2) et 70,9–72,4 tok/s (disque).
