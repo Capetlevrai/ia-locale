@@ -7,6 +7,7 @@ import { EXE, IS_MAC, IS_WINDOWS, paths } from "./paths";
 
 const JOB_KEY = "runtime";
 const SERVER = `llama-server${EXE}`;
+const ORTARIA_SERVER = `ds4-server${EXE}`;
 const WINDOWS_TAR = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
 
 /** Where the engine of this variant is published. */
@@ -18,7 +19,8 @@ function runtimeDir(variant: RuntimeVariant): string {
   return join(paths.runtime, `${source(variant).tag}-${variant}`);
 }
 
-export function runtimeLabel(variant: RuntimeVariant, preferredTag?: string): string {
+export function runtimeLabel(variant: RuntimeVariant, preferredTag?: string, engineType?: "llama" | "ortaria"): string {
+  if (engineType === "ortaria") return `Ortaria ds4-server (${preferredTag ?? variant.toUpperCase()})`;
   if (preferredTag) return `llama.cpp ${preferredTag} (${variant.toUpperCase()})`;
   if (isRocm(variant)) return `llama.cpp ROCm ${ROCM.tag} (AMD)`;
   return `llama.cpp ${RUNTIME.tag} (${variant.toUpperCase()})`;
@@ -29,10 +31,19 @@ function cudaVersionOf(entry: string, prefix: string): number {
   return m ? Number.parseFloat(m[1]) : 0;
 }
 
-/** Path to llama-server for this GPU, or null when not installed.
- *  When `preferredTag` is set (e.g. "pr35028" for Mistral 5 NemoChonk), looks for
- *  `<preferredTag>-<variant>` or any `<preferredTag>-cuda-*` build in `paths.runtime`. */
-export function findServerExe(variant: RuntimeVariant, preferredTag?: string): string | null {
+/** Path to llama-server (or ds4-server for Ortaria) for this GPU, or null when not installed.
+ *  When `preferredTag` is set (e.g. "ortaria-win-sm89" or "pr35028"), looks in `paths.runtime`. */
+export function findServerExe(variant: RuntimeVariant, preferredTag?: string, engineType: "llama" | "ortaria" = "llama"): string | null {
+  if (engineType === "ortaria") {
+    const override = process.env.CAPET_ORTARIA_BIN?.trim();
+    if (override && existsSync(override)) return override;
+    const tag = preferredTag ?? "ortaria-win-sm89";
+    for (const dir of [join(paths.runtime, tag), join(paths.runtime, `${tag}-${variant}`)]) {
+      const candidate = join(dir, ORTARIA_SERVER);
+      if (existsSync(candidate)) return candidate;
+    }
+    return null;
+  }
   if (preferredTag) {
     const exact = join(paths.runtime, `${preferredTag}-${variant}`, SERVER);
     if (existsSync(exact)) return exact;
@@ -126,7 +137,7 @@ export async function installRuntime(variant: RuntimeVariant): Promise<void> {
     // An engine of another llama.cpp version is never used again: about 1 GB each. One still
     // running (Windows locks its files) stays until the next engine install.
     for (const entry of readdirSync(paths.runtime)) {
-      if (entry.startsWith(`${RUNTIME.tag}-`) || entry.startsWith(`${ROCM.tag}-`) || entry.startsWith("pr35028-")) continue;
+      if (entry.startsWith(`${RUNTIME.tag}-`) || entry.startsWith(`${ROCM.tag}-`) || entry.startsWith("pr35028-") || entry.startsWith("ortaria-")) continue;
       try {
         rmSync(join(paths.runtime, entry), { recursive: true, force: true });
       } catch {

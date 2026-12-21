@@ -37,6 +37,8 @@ export interface GatewayHooks {
   efforts(): string[] | null;
   /** Key the engine demands on its own port, so nothing but the gateway can use it. */
   engineKey(): string;
+  /** Active inference backend ("llama" by default, "ortaria" for ds4-server). */
+  engine?: () => "llama" | "ortaria";
   /** Local control API under /capet/ for scripted tests (127.0.0.1 only). */
   admin(method: string, path: string, body: unknown): Promise<unknown>;
 }
@@ -247,6 +249,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
     }
   };
 
+  const isOrtaria = hooks.engine?.() === "ortaria";
   let payload = body;
   let isCompletion = false;
   if (json) {
@@ -261,10 +264,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
         (json.messages as Message[]).push({ role: "user", content: nudge(repeat) });
       }
       if (Array.isArray(json.messages)) fitReasoningEffort(json, hooks.efforts());
-      if (Array.isArray(json.messages)) await capReasoning(json, hooks);
+      if (Array.isArray(json.messages) && !isOrtaria) await capReasoning(json, hooks);
       isCompletion = Array.isArray(json.messages);
-      // Running timings on every streamed chunk: feeds the live tok/s counter.
-      if (isCompletion && json.stream === true) json.timings_per_token = true;
+      // Running timings on every streamed chunk: feeds the live tok/s counter (llama.cpp only).
+      if (isCompletion && json.stream === true && !isOrtaria) json.timings_per_token = true;
       payload = Buffer.from(JSON.stringify(json));
     } catch (error) {
       release();
@@ -272,16 +275,21 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
     }
   }
   const call = isCompletion ? callStarted(conversationKey(payload)) : null;
+  const convertOrtariaTools = isOrtaria && isCompletion;
 
-  const headers = {
+  const headers: Record<string, string | string[] | undefined> = {
     ...req.headers,
     host: `127.0.0.1:${ENGINE_PORT}`,
     "content-length": String(payload.length),
-    authorization: `Bearer ${hooks.engineKey()}`,
   };
+  if (!isOrtaria) headers.authorization = `Bearer ${hooks.engineKey()}`;
   const upstream = httpRequest(
     { host: "127.0.0.1", port: ENGINE_PORT, method: req.method, path: req.url, headers },
     (upstreamRes) => {
+      if (convertOrtariaTools && (upstreamRes.statusCode ?? 502) === 200) {
+        proxyOrtariaChat(upstreamRes, res, hooks.onActivity, json?.stream === true);
+        return;
+      }
       res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
       const sniff = call ? timingsSniffer(call) : null;
       upstreamRes.on("data", (chunk: Buffer) => {
@@ -309,6 +317,217 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
  * Identifies a conversation across its model calls: the system prompt and first user
  * message stay the same from one call to the next. Tells two agents' calls apart.
  */
+/**
+ * ds4-server emits Mistral v15 tool calls inline in `content` as
+ * `[TOOL_CALLS]name[ARGS]{...}` (one or more calls). Parse them into standard
+ * OpenAI `tool_calls` so Paseo, Orca and T3 Code execute tools natively.
+ */
+interface ParsedToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+function parseMistralToolCalls(content: string): { text: string; toolCalls: ParsedToolCall[] } | null {
+  const marker = "[TOOL_CALLS]";
+  const first = content.indexOf(marker);
+  if (first < 0) return null;
+  const text = content.slice(0, first).trimEnd();
+  const rest = content.slice(first);
+  const re = /\[TOOL_CALLS\]([A-Za-z0-9_.:-]+)\[ARGS\]/g;
+  const matches = [...rest.matchAll(re)];
+  if (matches.length === 0) return null;
+  const toolCalls: ParsedToolCall[] = [];
+  for (let i = 0; i < matches.length; i += 1) {
+    const m = matches[i]!;
+    const name = m[1]!;
+    const argStart = (m.index ?? 0) + m[0].length;
+    const argEnd = i + 1 < matches.length ? (matches[i + 1]!.index ?? rest.length) : rest.length;
+    const rawArgs = rest.slice(argStart, argEnd).trim();
+    // Validate JSON object arguments; fall back to raw string only if valid JSON.
+    try {
+      JSON.parse(rawArgs);
+    } catch {
+      continue;
+    }
+    toolCalls.push({
+      id: `call_ort_${i}_${createHash("sha1").update(`${name}:${rawArgs}:${i}`).digest("hex").slice(0, 8)}`,
+      type: "function",
+      function: { name, arguments: rawArgs },
+    });
+  }
+  return toolCalls.length > 0 ? { text, toolCalls } : null;
+}
+
+function proxyOrtariaChat(upstreamRes: IncomingMessage, res: ServerResponse, onActivity: () => void, isStream: boolean): void {
+  if (!isStream) {
+    const chunks: Buffer[] = [];
+    upstreamRes.on("data", (chunk: Buffer) => {
+      onActivity();
+      chunks.push(chunk);
+    });
+    upstreamRes.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      let out = raw;
+      try {
+        const parsed = JSON.parse(raw) as {
+          choices?: Array<{ message?: { content?: string | null; tool_calls?: ParsedToolCall[] }; finish_reason?: string | null }>;
+        };
+        const choice = parsed.choices?.[0];
+        const content = choice?.message?.content;
+        if (choice?.message && typeof content === "string" && !choice.message.tool_calls?.length) {
+          const extracted = parseMistralToolCalls(content);
+          if (extracted) {
+            choice.message.content = extracted.text || null;
+            choice.message.tool_calls = extracted.toolCalls;
+            choice.finish_reason = "tool_calls";
+            out = JSON.stringify(parsed);
+          }
+        }
+      } catch {
+        // Keep upstream body as-is.
+      }
+      const buf = Buffer.from(out, "utf8");
+      const outHeaders = { ...upstreamRes.headers, "content-length": String(buf.length) };
+      delete outHeaders["transfer-encoding"];
+      res.writeHead(200, outHeaders);
+      res.end(buf);
+    });
+    return;
+  }
+
+  // Streaming SSE: forward reasoning_content and normal content immediately;
+  // once `[TOOL_CALLS]` (or a potential prefix `[` of it) appears in delta.content,
+  // buffer the rest of content and emit OpenAI delta.tool_calls on finish.
+  const outHeaders = { ...upstreamRes.headers };
+  delete outHeaders["content-length"];
+  res.writeHead(200, outHeaders);
+
+  const MARKER = "[TOOL_CALLS]";
+  let lineBuf = "";
+  let inToolBuf = false;
+  let toolBuf = "";
+  let templateChunk: Record<string, unknown> | null = null;
+
+  const flushToolBuf = (asFinal: boolean) => {
+    if (!toolBuf) return;
+    const extracted = parseMistralToolCalls(toolBuf);
+    const base = templateChunk ?? { id: "chatcmpl-ortaria", object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: "mistral-5-nano" };
+    if (extracted) {
+      if (extracted.text) {
+        res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: extracted.text }, finish_reason: null }] })}\n\n`);
+      }
+      const deltaCalls = extracted.toolCalls.map((tc, index) => ({ index, ...tc }));
+      res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { tool_calls: deltaCalls }, finish_reason: null }] })}\n\n`);
+      if (asFinal) {
+        res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\n`);
+      }
+    } else {
+      res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: toolBuf }, finish_reason: asFinal ? "stop" : null }] })}\n\n`);
+    }
+    toolBuf = "";
+    inToolBuf = false;
+  };
+
+  const handleLine = (line: string) => {
+    if (!line.startsWith("data:")) {
+      if (line.trim() !== "") res.write(`${line}\n`);
+      return;
+    }
+    const payloadStr = line.slice(5).trim();
+    if (payloadStr === "[DONE]") {
+      if (inToolBuf) flushToolBuf(true);
+      res.write("data: [DONE]\n\n");
+      return;
+    }
+    try {
+      const ev = JSON.parse(payloadStr) as {
+        id?: string;
+        object?: string;
+        created?: number;
+        model?: string;
+        usage?: unknown;
+        choices?: Array<{ index?: number; delta?: { content?: string; reasoning_content?: string; role?: string }; finish_reason?: string | null }>;
+      };
+      if (!templateChunk && ev.id) templateChunk = { id: ev.id, object: ev.object ?? "chat.completion.chunk", created: ev.created ?? 0, model: ev.model ?? "mistral-5-nano" };
+      const choice = ev.choices?.[0];
+      const delta = choice?.delta;
+      const piece = typeof delta?.content === "string" ? delta.content : "";
+
+      if (inToolBuf) {
+        if (piece) toolBuf += piece;
+        if (choice?.finish_reason) {
+          flushToolBuf(true);
+          if (ev.usage) res.write(`data: ${JSON.stringify({ ...ev, choices: [] })}\n\n`);
+        } else if (ev.usage && (!choice || !piece)) {
+          res.write(`data: ${JSON.stringify(ev)}\n\n`);
+        }
+        return;
+      }
+
+      if (piece) {
+        const combined = toolBuf + piece;
+        const idx = combined.indexOf(MARKER);
+        if (idx >= 0) {
+          const before = combined.slice(0, idx);
+          if (before) {
+            res.write(`data: ${JSON.stringify({ ...ev, choices: [{ ...choice, delta: { ...delta, content: before }, finish_reason: null }] })}\n\n`);
+          }
+          inToolBuf = true;
+          toolBuf = combined.slice(idx);
+          if (choice?.finish_reason) flushToolBuf(true);
+          return;
+        }
+        // Check if combined ends with a partial prefix of "[TOOL_CALLS]"
+        let partialLen = 0;
+        for (let k = Math.min(MARKER.length - 1, combined.length); k >= 1; k -= 1) {
+          if (MARKER.startsWith(combined.slice(combined.length - k))) {
+            partialLen = k;
+            break;
+          }
+        }
+        if (partialLen > 0) {
+          const safe = combined.slice(0, combined.length - partialLen);
+          toolBuf = combined.slice(combined.length - partialLen);
+          if (safe) {
+            res.write(`data: ${JSON.stringify({ ...ev, choices: [{ ...choice, delta: { ...delta, content: safe } }] })}\n\n`);
+          }
+          if (choice?.finish_reason && toolBuf) {
+            res.write(`data: ${JSON.stringify({ ...ev, choices: [{ ...choice, delta: { content: toolBuf } }] })}\n\n`);
+            toolBuf = "";
+          }
+          return;
+        }
+        if (toolBuf) {
+          toolBuf = "";
+          res.write(`data: ${JSON.stringify({ ...ev, choices: [{ ...choice, delta: { ...delta, content: combined } }] })}\n\n`);
+          return;
+        }
+      } else if (choice?.finish_reason && toolBuf) {
+        res.write(`data: ${JSON.stringify({ ...ev, choices: [{ ...choice, delta: { ...delta, content: toolBuf }, finish_reason: null }] })}\n\n`);
+        toolBuf = "";
+      }
+
+      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    } catch {
+      res.write(`${line}\n\n`);
+    }
+  };
+
+  upstreamRes.on("data", (chunk: Buffer) => {
+    onActivity();
+    lineBuf += chunk.toString("utf8");
+    const lines = lineBuf.split(/\r?\n/);
+    lineBuf = lines.pop() ?? "";
+    for (const line of lines) handleLine(line);
+  });
+  upstreamRes.on("end", () => {
+    if (lineBuf.trim()) handleLine(lineBuf);
+    if (inToolBuf) flushToolBuf(true);
+    res.end();
+  });
+}
+
 function conversationKey(payload: Buffer): string | null {
   try {
     const { messages } = JSON.parse(payload.toString("utf8")) as { messages?: unknown[] };

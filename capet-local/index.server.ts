@@ -243,12 +243,14 @@ export default function contribute(server: PluginServerContext) {
     const card = await gpu();
     if (!card) throw new Error(NO_GPU);
     const { variant, notice } = await engineVariant(card, values.backend);
-    const exe = findServerExe(variant, model.runtimeTag);
+    const exe = findServerExe(variant, model.runtimeTag, model.engine);
     if (!exe) {
       throw new Error(
-        model.runtimeTag
-          ? `Ce modèle demande un moteur llama.cpp ${model.runtimeTag} dans ${paths.runtime} (sous Windows NVIDIA : lance scripts/build-llama-nemochonk.ps1 depuis le dépôt GitHub)`
-          : "Le moteur llama.cpp n'est pas installé",
+        model.engine === "ortaria"
+          ? `Ce modèle demande le moteur Ortaria ds4-server dans ${paths.runtime}\\${model.runtimeTag ?? "ortaria-win-sm89"} (ou CAPET_ORTARIA_BIN).`
+          : model.runtimeTag
+            ? `Ce modèle demande un moteur llama.cpp ${model.runtimeTag} dans ${paths.runtime}`
+            : "Le moteur llama.cpp n'est pas installé",
       );
     }
     const next = { ...engine.makePlan(model, exe, variant, values, revision, card.vendor, card.vramTotalMiB), notice };
@@ -563,6 +565,7 @@ export default function contribute(server: PluginServerContext) {
     admin,
     reasoningBudget,
     engineKey: engine.engineKey,
+    engine: () => engine.currentPlan()?.model.engine ?? "llama",
     vision: () => engine.engineStatus().vision,
     efforts: () => engine.currentPlan()?.model.reasoningEfforts ?? null,
     sampling: () => {
@@ -689,9 +692,11 @@ export default function contribute(server: PluginServerContext) {
     };
 
     const selectedTag = selected?.runtimeTag;
-    const runtimeInstalled = !!findServerExe(wanted, selectedTag);
+    const selectedEngine = selected?.engine ?? "llama";
+    const runtimeInstalled = !!findServerExe(wanted, selectedTag, selectedEngine);
     const activeVariant = runtimeInstalled ? ((engine.isReady() ? engine.currentPlan()?.variant : null) ?? variant) : wanted;
     const activeTag = engine.isReady() ? engine.currentPlan()?.model.runtimeTag : selectedTag;
+    const activeEngine = engine.isReady() ? (engine.currentPlan()?.model.engine ?? "llama") : selectedEngine;
 
     return {
       gpu: card,
@@ -699,7 +704,7 @@ export default function contribute(server: PluginServerContext) {
         // Vulkan serving while ROCm is still to install: offer ROCm.
         installed: runtimeInstalled,
         // Installed: the engine that serves right now, else the one the next load will use.
-        label: runtimeLabel(activeVariant, activeTag),
+        label: runtimeLabel(activeVariant, activeTag, activeEngine),
         sizeMb: RUNTIME.downloadMb(wanted),
         download: runtimeDownload(),
         rocm: ((family) => (family === null ? null : ROCM.isDefault(family) ? ("default" as const) : ("option" as const)))(card ? ROCM.familyFor(card) : null),

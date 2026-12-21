@@ -44,7 +44,8 @@ Toute mesure marquée **mesuré ici** utilise le banc `bench.py` (`temperature=0
 
 | Moteur & Configuration | Format / Quant | Vision | Spéculatif | CSV (tok/s) | TTFT CSV | Story FR (tok/s) | Copy (tok/s) | Recall 180 | Qualité | VRAM / RAM | Source |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---|---|
-| **Ortaria Turbo natif Windows CUDA (`ds4-server.exe` + DMA 30,9 Mio)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **105,8** | **0,61 s** | **107,9** | **134,5** | 2,77 s | 5/6 strict *(6/6 val.)* | 23,2 / 22,0 Go *(0 SSD)* | **mesuré ici** |
+| **Ortaria Turbo natif Windows CUDA (`ds4-server.exe` + DMA 30,9 Mio, 8K)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **105,8** | **0,61 s** | **107,9** | **134,5** | 2,77 s | 5/6 strict *(6/6 val.)* | 23,2 / 22,0 Go *(0 SSD)* | **mesuré ici** |
+| **Ortaria Turbo natif Windows CUDA (`ds4-server.exe`, 128K / 5 900 exp.)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **90,2** | **0,75 s** | **93,6** | **117,1** | 3,32 s | 5/6 strict *(6/6 val., 60K needle OK)* | 21,8 / 22,7 Go *(0 SSD, 2,4 Go VRAM libre)* | **mesuré ici** |
 | **Ortaria natif Windows CUDA (`ds4-server.exe` opt v1)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | 99,2 | 0,61 s | 101,8 | 127,2 | 2,77 s | 5/6 strict *(6/6 val.)* | 23,0 / 22,0 Go *(0 SSD)* | **mesuré ici** |
 | **Strata 0.1.88 (v0.2.36) + Lookup** | `.strata` Compact | Non testée | Lookup | 56,8 | 1,08 s | 57,8 | 73,9 | **2,39 s** | **6/6** | 20,6 / 14 Go pinned | **mesuré ici** |
 | **Strata 0.1.88 (v0.2.36) Plain** | `.strata` Compact | Non testée | Aucun | 55,1 | 1,09 s | 55,9 | 71,8 | 2,41 s | **6/6** | 20,6 / 14 Go pinned | **mesuré ici** |
@@ -182,7 +183,18 @@ Mesuré à froid (zéro I/O concurrent) avec `ninfer-serve 2026-12-21.5+0d0e256`
   - **Verdict NInfer-all sur Mistral 5** :
     - Sur **32 Go RAM Windows** : **5,5× à 6× plus lent qu'Ortaria Turbo** (`17–25` vs `106–134 tok/s`), car MXFP4 déborde sur le SSD.
     - Sur **64 Go+ RAM** (ou Linux sans plafond WDDM 50 %) : devient le candidat **tout-en-un #1** (100+ tok/s + MXFP4 6/6 + Vision Pixtral overlay + LoRA OpenUncensored).
-    - Sur **Qwen4 35B-A3B et Muse Glimmer 1.5 30B** (qui tiennent largement dans 24 Go VRAM + 32 Go RAM) : reste un candidat majeur à tester sur notre RTX 4090.
+    - Sur **Qwen4 35B-A3B et Muse Glimmer 1.5 30B** (qui tiennent largement dans 24 Go VRAM + 32 Go RAM) : **NInfer-all surpasse `llama.cpp`** — voir mesure ci-dessous !
+
+### Mesure bonus : Muse Glimmer 1.5 30B + DFlash-2 + Vision (`ctx=32K`, RTX 4090, 2026-12-21)
+
+Comparatif direct sur la même RTX 4090 entre `llama.cpp b13494` (`UD-Q4_K_XL` + `dflash2` Q4_K_M + `mmproj`) et `NInfer-all 2026-12-21.5` (`Muse-Glimmer-1.5-30B-NVFP4-ninferall-v4.ninfer`, `17,98 Go` tout-en-un) :
+
+| Moteur (`ctx=32K`, DFlash-2 + Vision) | Chargement | CSV (tok/s) | Story FR (tok/s) | Copy (tok/s) | TTFT | Vision (capture FR) | VRAM | RAM libre |
+|---|---:|---:|---:|---:|---:|---|---:|---:|
+| **`NInfer-all 2026-12-21.5` (NVFP4)** | **9,1 s** | **227,8** | 91,2 | **364,3** | 0,17 s | **2,38 s** *(exact)* | 20,9 Go | **15,5 Go** |
+| `llama.cpp b13494` (`UD-Q4_K_XL`) | 16,1 s | 173,0 | **96,4** | 306,9 | **0,11 s** | 1,43 s | **19,8 Go** | 8,6 Go |
+
+*(Note : **Strata `v0.2.36`** ne supporte pas encore l'architecture Muse Glimmer 1.5.)*
 
 ---
 

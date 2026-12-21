@@ -101,7 +101,18 @@ export function currentPlan(): EnginePlan | null {
 }
 
 export function modelPath(localName: string): string {
-  return join(paths.models, localName);
+  const direct = join(paths.models, localName);
+  if (existsSync(direct)) return direct;
+  const pointer = `${direct}.path`;
+  if (existsSync(pointer)) {
+    try {
+      const target = readFileSync(pointer, "utf8").trim();
+      if (target && existsSync(target)) return target;
+    } catch {
+      // Ignore unreadable pointer.
+    }
+  }
+  return direct;
 }
 
 /** AMD card on Linux with the Vulkan engine (Mesa RADV): see AMD_LINUX_FIT_MARGIN_MIB. */
@@ -266,6 +277,60 @@ export function minBudgetMiB(model: CatalogModel, vision: boolean, dflash: boole
   return weightsMiB(model, vision, dflash) + OVERHEAD_MIB + Math.ceil((MIN_CTX * model.kvKiBPerToken) / 1024);
 }
 
+function isOrtaria(model: Pick<CatalogModel, "engine">): boolean {
+  return model.engine === "ortaria";
+}
+
+function buildOrtariaArgs(plan: EnginePlan): string[] {
+  const { model } = plan;
+  const ctx = plan.ctx ?? model.ortaria?.ctx ?? 32768;
+  const cacheExperts = model.ortaria?.cacheExperts ?? 6500;
+  const args = [
+    "--cuda",
+    "-m", modelPath(model.main.localName),
+    "-c", String(ctx),
+    "--ssd-streaming",
+    "--ssd-streaming-cache-experts", String(cacheExperts),
+    "--host", "127.0.0.1",
+    "--port", String(ENGINE_PORT),
+  ];
+  if (plan.speculative === "mtp") {
+    args.push("--mtp", "--mtp-draft", String(model.ortaria?.mtpDraft ?? model.mtpDraftMax ?? 2));
+  }
+  return args;
+}
+
+function buildOrtariaEnv(plan: EnginePlan, baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...(baseEnv ?? process.env) };
+  // Clear inherited DS4_* flags so each launch uses the verified Turbo preset cleanly.
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("DS4_")) delete env[key];
+  }
+  const exeDir = dirname(plan.exe);
+  const hotlist = existsSync(join(exeDir, "assets", "hotlist.txt"))
+    ? join(exeDir, "assets", "hotlist.txt")
+    : existsSync(join(exeDir, "hotlist.txt"))
+      ? join(exeDir, "hotlist.txt")
+      : null;
+  Object.assign(env, {
+    DS4_CUDA_NO_Q8_F16_CACHE: "1",
+    DS4_CUDA_END_STREAM_SYNC: "1",
+    DS4_CUDA_MODEL_COPY_CHUNK_MB: "16",
+    DS4_M5_SHADOW_SLOTS: "0",
+    DS4_M5_SEG_GRAPH: "1",
+    DS4_M5_ADAPT_TOTAL: "1200",
+    DS4_M5_PREFILL_CHUNK: "512",
+    DS4_M5_LONG_CHUNK: "512",
+    DS4_M5_MTP_DRAFT_VOCAB: "98304",
+    DS4_M5_RAM_TIER: "1",
+    DS4_M5_SSD_PIN: "1",
+    DS4_M5_SSD_CHUNK_KB: "256",
+    DS4_M5_SSD_THREADS: "8",
+    ...(hotlist ? { DS4_M5_HOTLIST: hotlist } : {}),
+  });
+  return env;
+}
+
 function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): string[] {
   const kv = plan.model.kvCacheType ?? "q8_0";
   const { model } = plan;
@@ -377,12 +442,13 @@ function pushLog(text: string): void {
   if (status.logTail.length > LOG_LINES) status.logTail.splice(0, status.logTail.length - LOG_LINES);
 }
 
-async function waitHealthy(proc: ChildProcess, timeoutMs: number): Promise<void> {
+async function waitHealthy(proc: ChildProcess, timeoutMs: number, ortaria = false): Promise<void> {
   const deadline = Date.now() + timeoutMs;
+  const url = `http://127.0.0.1:${ENGINE_PORT}${ortaria ? "/v1/models" : "/health"}`;
   while (Date.now() < deadline) {
-    if (proc.exitCode !== null) throw new Error(`llama-server s'est arrêté (code ${proc.exitCode})`);
+    if (proc.exitCode !== null) throw new Error(`${ortaria ? "ds4-server" : "llama-server"} s'est arrêté (code ${proc.exitCode})`);
     try {
-      const res = await fetch(`http://127.0.0.1:${ENGINE_PORT}/health`);
+      const res = await fetch(url);
       if (res.ok) return;
     } catch {
       // Not listening yet.
@@ -392,8 +458,13 @@ async function waitHealthy(proc: ChildProcess, timeoutMs: number): Promise<void>
   throw new Error("Le modèle met trop de temps à charger");
 }
 
-async function readContext(): Promise<number | null> {
+async function readContext(ortaria = false): Promise<number | null> {
   try {
+    if (ortaria) {
+      const res = await fetch(`http://127.0.0.1:${ENGINE_PORT}/v1/models`);
+      const body = (await res.json()) as { data?: Array<{ context_length?: number }> };
+      return body.data?.[0]?.context_length ?? null;
+    }
     const res = await fetch(`http://127.0.0.1:${ENGINE_PORT}/props`, { headers: { authorization: `Bearer ${ENGINE_KEY}` } });
     const props = (await res.json()) as { default_generation_settings?: { n_ctx?: number } };
     return props.default_generation_settings?.n_ctx ?? null;
@@ -534,18 +605,21 @@ async function launch(
   calibrationKey: string,
   superseded: () => boolean,
 ): Promise<"ok" | "memory" | "error"> {
-  const args = [...buildArgs(plan, marginMiB, offload), ...pin.args];
-  const log = createWriteStream(join(paths.logs, "llama-server.log"), { flags: "w" });
+  const ortaria = isOrtaria(plan.model);
+  const args = ortaria ? buildOrtariaArgs(plan) : [...buildArgs(plan, marginMiB, offload), ...pin.args];
+  const spawnEnv = ortaria ? buildOrtariaEnv(plan, pin.env) : pin.env;
+  const logName = ortaria ? "ds4-server.log" : "llama-server.log";
+  const log = createWriteStream(join(paths.logs, logName), { flags: "w" });
   // The key stays out of the log, which users send along with their questions.
   log.write(`"${plan.exe}" ${args.join(" ")}\n`);
-  const pinned = Object.entries(pin.env ?? {}).filter(([name]) => /^(GGML_VK_|CUDA_VISIBLE_DEVICES$|CUDA_DEVICE_ORDER$|HIP_VISIBLE_DEVICES$)/.test(name));
+  const pinned = Object.entries(spawnEnv ?? {}).filter(([name]) => /^(GGML_VK_|CUDA_VISIBLE_DEVICES$|CUDA_DEVICE_ORDER$|HIP_VISIBLE_DEVICES$|DS4_)/.test(name));
   log.write(`${pinned.map(([name, value]) => `${name}=${value}`).join(" ")}\n\n`);
   sharedAfterLoadMiB = null;
-  const proc = spawnProcess(plan.exe, [...args, "--api-key", ENGINE_KEY], {
+  const proc = spawnProcess(plan.exe, ortaria ? args : [...args, "--api-key", ENGINE_KEY], {
     cwd: dirname(plan.exe),
     stdio: "pipe",
     windowsHide: true,
-    env: pin.env,
+    env: spawnEnv,
   });
   child = proc;
   writeFileSync(paths.state, JSON.stringify({ enginePid: proc.pid }));
@@ -573,13 +647,13 @@ async function launch(
     if (superseded()) return;
     if (status.state !== "stopped") {
       status.state = "error";
-      status.error = `llama-server s'est arrêté (code ${code}). Voir ${join(paths.logs, "llama-server.log")}`;
+      status.error = `${ortaria ? "ds4-server" : "llama-server"} s'est arrêté (code ${code}). Voir ${join(paths.logs, logName)}`;
     }
   });
 
   try {
-    await waitHealthy(proc, 15 * 60_000);
-    status.ctx = (await readContext()) ?? plan.ctx;
+    await waitHealthy(proc, 15 * 60_000, ortaria);
+    status.ctx = (await readContext(ortaria)) ?? plan.ctx ?? (ortaria ? (plan.model.ortaria?.ctx ?? 32768) : null);
     const freeAfter = (await detectGpu())?.vramFreeMiB ?? null;
     status.vramUsedMiB = freeBefore !== null && freeAfter !== null ? freeBefore - freeAfter : null;
     if ((plan.variant === "vulkan" || isRocm(plan.variant)) && proc.pid) {
@@ -693,9 +767,9 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     }
 
     // Automatic context only: give back the VRAM --fit left unused last time on this GPU.
-    // Disabled on Metal: macOS vm_stat fluctuates with file cache and causes unnecessary double loads.
+    // Disabled on Metal and Ortaria (Ortaria sizes its own VRAM expert pool directly).
     const isMetal = plan.variant === "metal";
-    const calibrate = !isMetal && plan.ctx === null && budgetMiB !== null && freeBefore !== null && !!gpuInfo;
+    const calibrate = !isMetal && !isOrtaria(plan.model) && plan.ctx === null && budgetMiB !== null && freeBefore !== null && !!gpuInfo;
     const key = gpuInfo ? calibrationKey(plan, gpuInfo.name) : "";
     let adjustMiB = calibrate ? storedAdjust(key) : 0;
     let recalibrated = false;

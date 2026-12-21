@@ -245,8 +245,16 @@ export interface CatalogModel {
   reasoningFormat?: "deepseek" | "auto";
   /** Optional Jinja chat template filename bundled under server/templates/ (--chat-template-file). */
   chatTemplateFile?: string;
-  /** Optional custom runtime folder prefix in paths.runtime (e.g. "pr35028" while PR #35028 is unmerged). */
+  /** Optional custom runtime folder prefix in paths.runtime (e.g. "pr35028" or "ortaria-win-sm89"). */
   runtimeTag?: string;
+  /** Inference engine backend (defaults to "llama" for llama-server; "ortaria" for ds4-server). */
+  engine?: "llama" | "ortaria";
+  /** Ortaria (ds4-server) specific launch tuning for hybrid VRAM/RAM MoE streaming. */
+  ortaria?: {
+    cacheExperts: number;
+    ctx: number;
+    mtpDraft: number;
+  };
   sampling: { temp: number; topP: number; topK: number; minP: number };
   /** OMP model "compat" block for this family. */
   ompCompat: Record<string, unknown>;
@@ -661,6 +669,42 @@ export const MODELS: CatalogModel[] = [
     sampling: QWEN_SAMPLING,
     ompCompat: QWEN_COMPAT,
     reasoningEfforts: ["low", "high", "xhigh"],
+  },
+  {
+    id: "mistral5-nemochonk-95b-ortaria-24",
+    label: "Mistral 5 Turbo (Ortaria) — 24 Go (32 Go RAM)",
+    technical: "Ortaria · Mistral 5 NemoChonk-Nano 95B-A7B (ds4-server CUDA + MTP-2) · Q3K-GPTQ · sans vision",
+    description:
+      "Moteur natif Windows CUDA Ortaria (ds4-server) avec tampon DMA 30,9 Mio et MTP-2 : contexte 128K (~90–125 tok/s, jusqu'à 134 tok/s en 8K) sur RTX 4090 + 32 Go RAM, 0 lecture SSD (sans vision). Pour la vision, utilise le profil llama.cpp juste en dessous.",
+    // Measured 2026-12-21 on RTX 4090 (24 GB) + 32 GB RAM + Ryzen 7 9800X3D (native Windows CUDA sm_89 ds4-server.exe, 30.9 MiB DMA bounce buffer, MTP-2, 0 SSD reads):
+    // 8K ctx (6700 experts): 105.8 tok/s CSV (TTFT 0.61s), 107.9 tok/s Story FR, 134.5 tok/s Copy, 2.77s recall (180 tags), 18-20s cold load.
+    // 128K ctx (5900 experts, 21.8 GiB VRAM, 2.4 GiB free): 90.2 tok/s CSV, 93.6 tok/s Story FR, 117.1 tok/s Copy, 60K-token needle recall exact in 44s (1366 tok/s prefill).
+    main: {
+      repo: "OrtariaCore/NemoChonk-Nano-95B-Q3K-GPTQ-GGUF",
+      file: "nano-q8d-q3k-opt.gguf",
+      revision: "70540b84a84cdc2074f037bf5a37e5b17743fd4a",
+      size: 45681399808,
+      sha256: "a19333278ed950b67f8023e82dcc0b0396c4d48ac82307c96f18dafe1f16df88",
+      localName: "NemoChonk-Nano-95B-Q3K-GPTQ-Ortaria.gguf",
+    },
+    engine: "ortaria",
+    runtimeTag: "ortaria-win-sm89",
+    ortaria: {
+      cacheExperts: 6200,
+      ctx: 131072,
+      mtpDraft: 2,
+    },
+    mtp: true,
+    mtpDraftMax: 2,
+    moe: true,
+    moeCtx: 131072,
+    recommendedVramGb: 24,
+    minVramGb: 22,
+    minRamGb: 28,
+    kvKiBPerToken: 1,
+    sampling: MISTRAL5_SAMPLING,
+    ompCompat: MISTRAL5_COMPAT,
+    reasoningEfforts: ["low", "high", "max"],
   },
   {
     id: "mistral5-nemochonk-95b-24-q3km",
