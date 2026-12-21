@@ -345,11 +345,11 @@ function parseMistralToolCalls(content: string): { text: string; toolCalls: Pars
     const argStart = (m.index ?? 0) + m[0].length;
     const argEnd = i + 1 < matches.length ? (matches[i + 1]!.index ?? rest.length) : rest.length;
     const rawArgs = rest.slice(argStart, argEnd).trim();
-    // Validate JSON object arguments; fall back to raw string only if valid JSON.
+    // Every tool call block must be valid JSON; abort conversion if any call is truncated/corrupt.
     try {
       JSON.parse(rawArgs);
     } catch {
-      continue;
+      return null;
     }
     toolCalls.push({
       id: `call_ort_${i}_${randomBytes(4).toString("hex")}`,
@@ -376,7 +376,7 @@ function proxyOrtariaChat(upstreamRes: IncomingMessage, res: ServerResponse, onA
         };
         const choice = parsed.choices?.[0];
         const content = choice?.message?.content;
-        if (choice?.message && typeof content === "string" && !choice.message.tool_calls?.length) {
+        if (choice?.message && typeof content === "string" && !choice.message.tool_calls?.length && choice.finish_reason !== "length") {
           const extracted = parseMistralToolCalls(content);
           if (extracted) {
             choice.message.content = extracted.text || null;
@@ -411,9 +411,9 @@ function proxyOrtariaChat(upstreamRes: IncomingMessage, res: ServerResponse, onA
   let toolBuf = "";
   let templateChunk: Record<string, unknown> | null = null;
 
-  const flushToolBuf = (asFinal: boolean) => {
+  const flushToolBuf = (asFinal: boolean, upstreamFinishReason: string | null = "stop") => {
     if (!toolBuf) return;
-    const extracted = parseMistralToolCalls(toolBuf);
+    const extracted = upstreamFinishReason === "length" ? null : parseMistralToolCalls(toolBuf);
     const base = templateChunk ?? { id: "chatcmpl-ortaria", object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: "mistral-5-nano" };
     if (extracted) {
       if (extracted.text) {
@@ -425,7 +425,7 @@ function proxyOrtariaChat(upstreamRes: IncomingMessage, res: ServerResponse, onA
         res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\n`);
       }
     } else {
-      res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: toolBuf }, finish_reason: asFinal ? "stop" : null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: toolBuf }, finish_reason: asFinal ? (upstreamFinishReason ?? "stop") : null }] })}\n\n`);
     }
     toolBuf = "";
     inToolBuf = false;
@@ -459,7 +459,7 @@ function proxyOrtariaChat(upstreamRes: IncomingMessage, res: ServerResponse, onA
       if (inToolBuf) {
         if (piece) toolBuf += piece;
         if (choice?.finish_reason) {
-          flushToolBuf(true);
+          flushToolBuf(true, choice.finish_reason);
           if (ev.usage) res.write(`data: ${JSON.stringify({ ...ev, choices: [] })}\n\n`);
         } else if (ev.usage && (!choice || !piece)) {
           res.write(`data: ${JSON.stringify(ev)}\n\n`);
@@ -477,7 +477,7 @@ function proxyOrtariaChat(upstreamRes: IncomingMessage, res: ServerResponse, onA
           }
           inToolBuf = true;
           toolBuf = combined.slice(idx);
-          if (choice?.finish_reason) flushToolBuf(true);
+          if (choice?.finish_reason) flushToolBuf(true, choice.finish_reason);
           return;
         }
         // Check if combined ends with a partial prefix of "[TOOL_CALLS]"

@@ -206,8 +206,15 @@ export default function contribute(server: PluginServerContext) {
       .filter((file): file is HfFile => !!file);
   }
 
+  /** Ortaria v1 users already have the 45.7 GB GGUF without the optional v2 vision projector:
+   *  keep the model runnable in text-only mode until they download the vision file. */
+  function requiredModelFiles(model: CatalogModel): HfFile[] {
+    return [model.main, model.ple, model.engine === "ortaria" ? undefined : model.mmproj, model.lora, model.dflash?.defaultOn ? model.dflash : undefined]
+      .filter((file): file is HfFile => !!file);
+  }
+
   function modelInstalled(model: CatalogModel): boolean {
-    return modelFiles(model).every((file) => existsSync(engine.modelPath(file.localName)));
+    return requiredModelFiles(model).every((file) => existsSync(engine.modelPath(file.localName)));
   }
 
   /**

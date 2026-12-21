@@ -284,13 +284,13 @@ function isOrtaria(model: Pick<CatalogModel, "engine">): boolean {
 }
 
 /** Map a user VRAM budget (MiB) to Ortaria's VRAM expert cache count at 128K context.
- *  Measured on RTX 4090 (128K ctx, DS4_M5_VISION_CACHE_MB=0): fixed GPU overhead ~7.6 GiB
- *  (2.53 GiB KV + 4.36 GiB resident dense + CUDA buffers), ~2.58 MiB per expert slot.
- *  18 GiB budget -> ~4198 experts (~17.8 GiB total, ~6.2 GiB free for OBS/Twitch). */
+ *  Measured on RTX 4090 (128K ctx, DS4_M5_VISION_CACHE_MB=0): fixed GPU overhead ~8.1 GiB
+ *  (2.53 GiB KV + 4.36 GiB resident dense + CUDA/WDDM buffers), ~2.58 MiB per expert slot.
+ *  18 GiB budget -> ~4004 experts (~17.6 GiB total, ~6.58 GiB free for OBS/Twitch). */
 export function ortariaExpertsForBudget(model: Pick<CatalogModel, "ortaria">, budgetMiB: number | null): number {
   const maxExperts = model.ortaria?.cacheExperts ?? 6200;
   if (budgetMiB === null) return maxExperts;
-  return Math.max(1500, Math.min(maxExperts, Math.floor((budgetMiB - 7600) / 2.58)));
+  return Math.max(1500, Math.min(maxExperts, Math.floor((budgetMiB - 8100) / 2.58)));
 }
 
 function buildOrtariaArgs(plan: EnginePlan, cacheExpertsOverride?: number): string[] {
@@ -344,6 +344,7 @@ function buildOrtariaEnv(plan: EnginePlan, baseEnv?: NodeJS.ProcessEnv): NodeJS.
     // Keep 0 MiB persistent VRAM vision cache: streams vision weights on demand (~4.45s OCR)
     // with zero steady-state VRAM cost and ~99% full text speed (92.7 / 96.7 / 113.9 tok/s at 128K).
     DS4_M5_VISION_CACHE_MB: "0",
+    ...(plan.vision && plan.visionOnCpu ? { DS4_M5_VISION_CPU: "1" } : {}),
     ...(hotlist ? { DS4_M5_HOTLIST: hotlist } : {}),
   });
   return env;
@@ -775,11 +776,13 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     // Windows reserves virtual memory as large as the VRAM the engine uses. When
     // RAM + paging file can't cover it, lower the budget instead of crashing.
     const vm = await virtualMemory();
+    let vmCapped = false;
     if (vm && budgetMiB !== null) {
       const room = vm.limitMiB - vm.usedMiB - VM_SAFETY_MIB;
       if (room < budgetMiB && room >= minMiB) {
         status.notice = `Mémoire de Windows limitée : la carte est utilisée à ${(room / 1024).toFixed(0)} Go au lieu de ${(budgetMiB / 1024).toFixed(0)} Go (contexte un peu réduit).`;
         budgetMiB = room;
+        vmCapped = true;
       } else if (room < minMiB) {
         status.notice = "Mémoire de Windows très limitée : fermer quelques applications ou redémarrer le PC aidera.";
       }
@@ -793,7 +796,8 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     let adjustMiB = calibrate ? storedAdjust(key) : 0;
     let recalibrated = false;
     let memoryRetried = false;
-    let ortariaExperts = ortariaExpertsForBudget(plan.model, plan.budgetMiB);
+    const effectiveOrtariaBudget = plan.budgetMiB !== null || vmCapped ? budgetMiB : null;
+    let ortariaExperts = ortariaExpertsForBudget(plan.model, effectiveOrtariaBudget);
     const pin = await pinTo(plan, gpuInfo);
 
     // One automatic retry with less VRAM if the engine dies for lack of memory.
@@ -859,15 +863,15 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         status.error = null;
         continue;
       }
-      if (outcome === "memory" && isOrtaria(plan.model) && ortariaExperts > 3600) {
-        ortariaExperts = Math.max(3600, ortariaExperts - 400);
+      if (outcome === "memory" && isOrtaria(plan.model) && ortariaExperts > 1500) {
+        ortariaExperts = Math.max(1500, ortariaExperts - 400);
         status.notice = `VRAM juste pour Ortaria : passage automatique à ${ortariaExperts} experts en VRAM pour garder le contexte 128K.`;
         status.error = null;
         status.state = "starting";
         await new Promise((resolve) => setTimeout(resolve, 1500));
         continue;
       }
-      if (outcome === "memory" && !memoryRetried && budgetMiB !== null && budgetMiB - RETRY_STEP_MIB >= minMiB) {
+      if (outcome === "memory" && !isOrtaria(plan.model) && !memoryRetried && budgetMiB !== null && budgetMiB - RETRY_STEP_MIB >= minMiB) {
         memoryRetried = true;
         budgetMiB -= RETRY_STEP_MIB;
         status.notice = `Mémoire limitée : relancé automatiquement avec ${(budgetMiB / 1024).toFixed(0)} Go de VRAM.`;
