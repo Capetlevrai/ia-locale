@@ -2,12 +2,12 @@ import { execCommand, spawnProcess, terminateProcess } from "@getpaseo/plugin/se
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createWriteStream, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { cpus } from "node:os";
+import { constants as osConstants, cpus, setPriority } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { EngineStatus, GpuInfo, GpuVendor } from "../shared/rpc";
 import type { LocalSettings } from "../shared/settings";
 import { isRocm, type CatalogModel, type RuntimeVariant } from "./catalog";
-import { detectGpu, processGpuMemory, rocmCard, virtualMemory, vulkanCard } from "./hardware";
+import { detectGpu, detectStreamingApp, processGpuMemory, rocmCard, virtualMemory, vulkanCard } from "./hardware";
 import { ENGINE_PORT, IS_WINDOWS, paths } from "./paths";
 import { ensureChatTemplate } from "./templates";
 
@@ -619,6 +619,13 @@ async function pinTo(plan: EnginePlan, gpu: GpuInfo | null): Promise<Pin> {
   return { args: [], env: { ...process.env, CUDA_DEVICE_ORDER: "PCI_BUS_ID", CUDA_VISIBLE_DEVICES: String(gpu.index) } };
 }
 
+/** Extra VRAM headroom kept free in auto mode when OBS / Streamlabs is running (NVENC + scenes). */
+const STREAMING_AUTO_MARGIN_MIB = 2560;
+/** Ortaria keeps 1.5 GiB free above OBS's live usage (~2.2–2.5 GiB free total) to minimize RAM swap on 32 GB PCs. */
+const STREAMING_ORTARIA_MARGIN_MIB = 1536;
+/** Cap auto context to 64K while OBS/Streamlabs is active so --fit never eats all VRAM (e.g. 373K on Muse 1.5). */
+const STREAMING_MAX_AUTO_CTX = 65536;
+
 /**
  * Start llama-server once and wait for it to be ready, on the card `pin` selects.
  * `calibrationKey` is dropped if it later dies for lack of memory.
@@ -632,6 +639,7 @@ async function launch(
   calibrationKey: string,
   superseded: () => boolean,
   ortariaExpertsOverride?: number,
+  lowPriority = false,
 ): Promise<"ok" | "memory" | "error"> {
   const ortaria = isOrtaria(plan.model);
   const args = ortaria ? buildOrtariaArgs(plan, ortariaExpertsOverride) : [...buildArgs(plan, marginMiB, offload), ...pin.args];
@@ -650,6 +658,13 @@ async function launch(
     env: spawnEnv,
   });
   child = proc;
+  if (lowPriority && proc.pid) {
+    try {
+      setPriority(proc.pid, osConstants.priority.PRIORITY_BELOW_NORMAL);
+    } catch {
+      // Best-effort only: some sandboxed environments disallow changing priority.
+    }
+  }
   writeFileSync(paths.state, JSON.stringify({ enginePid: proc.pid }));
   let memoryFailure = false;
   for (const stream of [proc.stdout, proc.stderr]) {
@@ -774,11 +789,37 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     // Let the driver release the previous engine's memory before measuring.
     await new Promise((resolve) => setTimeout(resolve, 1500));
     const gpuInfo = await detectGpu();
+    const streamingApp = await detectStreamingApp();
     const freeBefore = gpuInfo?.vramFreeMiB ?? null;
     // What the engine may put in VRAM: the budget, or nearly all free VRAM in auto mode.
-    // AMD + Linux + Vulkan without a draft: --fit's estimate holds, a smaller margin is enough.
+    // When OBS/Streamlabs is open, reserve 2.5 GiB extra headroom so NVENC and browser sources never stutter.
     const amdTight = plan.amdLinux && plan.speculative === "none";
-    let budgetMiB = plan.budgetMiB ?? (freeBefore !== null ? freeBefore - (amdTight ? AMD_LINUX_FIT_MARGIN_MIB : 1024) : null);
+    const autoMarginMiB = streamingApp
+      ? (isOrtaria(plan.model) ? STREAMING_ORTARIA_MARGIN_MIB : STREAMING_AUTO_MARGIN_MIB)
+      : (amdTight ? AMD_LINUX_FIT_MARGIN_MIB : 1024);
+    let budgetMiB = plan.budgetMiB ?? (freeBefore !== null ? freeBefore - autoMarginMiB : null);
+    // Under live-streaming pressure, move dense-model vision projector to CPU automatically if GPU VRAM is tight,
+    // and cap auto context to 64K so llama.cpp --fit never blows past the OBS headroom (e.g. 373K on Muse 1.5).
+    if (streamingApp && !isOrtaria(plan.model)) {
+      if (
+        plan.vision &&
+        !plan.visionOnCpu &&
+        budgetMiB !== null &&
+        weightsMiB(plan.model, true, plan.speculative === "dflash") + OVERHEAD_MIB + 1024 > budgetMiB
+      ) {
+        plan = { ...plan, visionOnCpu: true };
+        current = plan;
+      }
+      if (plan.ctx === null && budgetMiB !== null) {
+        const est = estimateCtx(plan.model, budgetMiB, visionOnGpu(plan), plan.speculative === "dflash");
+        const capped = Math.max(MIN_CTX, Math.min(STREAMING_MAX_AUTO_CTX, est || STREAMING_MAX_AUTO_CTX));
+        plan = { ...plan, ctx: capped };
+        current = plan;
+      }
+    }
+    if (streamingApp && !status.notice) {
+      status.notice = `${streamingApp} détecté : mode protection live activé (2,5 Go de VRAM gardés libres + priorité réduite pour éviter tout lag du stream).`;
+    }
     const minMiB = minBudgetMiB(plan.model, visionOnGpu(plan), plan.speculative === "dflash");
 
     // Windows reserves virtual memory as large as the VRAM the engine uses. When
@@ -797,9 +838,9 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     }
 
     // Automatic context only: give back the VRAM --fit left unused last time on this GPU.
-    // Disabled on Metal and Ortaria (Ortaria sizes its own VRAM expert pool directly).
+    // Disabled on Metal, Ortaria, and while OBS/Streamlabs is active (so live headroom stays intact).
     const isMetal = plan.variant === "metal";
-    const calibrate = !isMetal && !isOrtaria(plan.model) && plan.ctx === null && budgetMiB !== null && freeBefore !== null && !!gpuInfo;
+    const calibrate = !isMetal && !isOrtaria(plan.model) && !streamingApp && plan.ctx === null && budgetMiB !== null && freeBefore !== null && !!gpuInfo;
     const key = gpuInfo ? calibrationKey(plan, gpuInfo.name) : "";
     let adjustMiB = calibrate ? storedAdjust(key) : 0;
     let recalibrated = false;
@@ -826,7 +867,17 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
           : `Une partie du modèle tourne sur le processeur pour garder ${ctxK}K de contexte (modèle MoE : la vitesse reste bonne).`;
       }
       if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
-      const outcome = await launch(plan, marginMiB, freeBefore, offload, pin, calibrate ? key : "", superseded, isOrtaria(plan.model) ? ortariaExperts : undefined);
+      const outcome = await launch(
+        plan,
+        marginMiB,
+        freeBefore,
+        offload,
+        pin,
+        calibrate ? key : "",
+        superseded,
+        isOrtaria(plan.model) ? ortariaExperts : undefined,
+        !!streamingApp,
+      );
       if (superseded()) {
         // The next load resets the status and stops whatever this one left running.
         throw new Superseded("Chargement remplacé par un autre.");

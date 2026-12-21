@@ -433,6 +433,25 @@ export async function virtualMemory(): Promise<{ limitMiB: number; usedMiB: numb
   }
 }
 
+/**
+ * Detect an active live-streaming encoder (OBS Studio, Streamlabs) so auto VRAM sizing
+ * keeps extra headroom and runs the inference process at below-normal priority.
+ */
+export async function detectStreamingApp(): Promise<string | null> {
+  try {
+    if (IS_WINDOWS) {
+      const { stdout } = await execCommand("tasklist.exe", ["/FO", "CSV", "/NH"], { timeout: 5_000 });
+      if (/"obs(64|32)?\.exe"/i.test(stdout)) return "OBS";
+      if (/"Streamlabs Desktop\.exe"/i.test(stdout)) return "Streamlabs";
+      return null;
+    }
+    const { stdout } = await execCommand("pgrep", ["-i", "^obs$"], { timeout: 3_000 });
+    return stdout.trim() ? "OBS" : null;
+  } catch {
+    return null;
+  }
+}
+
 async function which(command: string): Promise<string | null> {
   try {
     const { stdout } = await execCommand(IS_WINDOWS ? "where.exe" : "which", [command], { timeout: 5_000 });
