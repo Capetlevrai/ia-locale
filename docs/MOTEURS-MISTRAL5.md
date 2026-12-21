@@ -51,6 +51,7 @@ Toute mesure marquée **mesuré ici** utilise le banc `bench.py` (`temperature=0
 | **llama.cpp `b13494`** (`AtomicChat`) | GGUF `Q3_K_M` (44,3 Go) | **Oui (`mmproj-Q8_0` CPU, 0 Mo VRAM)** | Aucun *(MTP plus lent en attente PR #35025)* | 56,7 | 0,73 s | 56,9 | 56,6 | 5,41 s | 5/6 strict *(6/6 val.)* | 22,5 / 21,7 Go | **mesuré ici** |
 | **Strata 0.1.88 + DMTP-5 (512/512)** | `.strata` Compact + DMTP-5 | Non testée | DMTP-5 + Lookup | 39,7 | 2,50 s | 34,4 | 42,6 | 2,66 s | **6/6** | 21,2 / 14 Go pinned | **mesuré ici** |
 | **Ortaria WSL2** (`NemoChonk-3090`) | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | 14,8 | 4,02 s | 14,6 | 22,2 | 17,54 s | 5/6 | 23,2 / 21,5 Go | **mesuré ici** *(abandonné)* |
+| **Basalt `v0.10.0`** *(Blackwell only, `sm_120`/`sm_121`)* | `.basalt` **MXFP4 + MXFP8** (55,15 Go) | **Oui (Pixtral `--vision dynamic`, 0 Go résident)** | **MTP (`--spec 4`) + Lookup 31 tok** | *N/A sur 4090* | *N/A* | *N/A* | *N/A* | *N/A* | *1M ctx validé* | RTX 5090 / 5060 Ti / DGX Spark | **doc projet** *(5090 : 268–447 tok/s ; 5060 Ti : 79–143 tok/s)* |
 
 ---
 
@@ -160,7 +161,52 @@ $model = "D:\MUSE-Nemo-4090\ninfer-all\models\NemoChonk-Nano-95B-A7B-Preview-MXF
 
 ---
 
-## 6. Guide de décision rapide pour de futures comparaisons IA
+## 6. Fiche technique : Basalt (`jesdga95/basalt`) — Référence NVIDIA Blackwell
+
+> **Compatibilité matérielle** : **exclusif NVIDIA Blackwell** (`sm_120` : RTX 5060 Ti / 5070 / 5080 / 5090 / RTX PRO 6000 Blackwell ; `sm_121` : DGX Spark GB10 & RTX Spark Arm64). **Impossible à lancer sur RTX 4090 (`sm_89`)** — documenté ici comme référence absolue pour toute future machine Blackwell (portable RTX 5080, RTX 5090, DGX Spark).
+
+- **Dépôt source** : [jesdga95/basalt](https://github.com/jesdga95/basalt) (9 030★, licence MIT, C++/CUDA natif + serveur HTTP Python `uv`, APIs **OpenAI** et **Anthropic** + UI web intégrée).
+- **Release vérifiée** : [`v0.10.0`](https://github.com/jesdga95/basalt/releases/tag/v0.10.0) (2026-12-19) — archives précompilées Linux & Windows (`x64` et `Arm64`, ~93 Mo, nécessite pilote NVIDIA R580+ et `cublas64_13.dll` / `cublasLt64_13.dll`).
+- **Modèles supportés** : Mistral 5 Nano, Muse Glimmer 1.5, Qwen4-35B-A3B, DeepSeek-V4.1-Flash, Qwen3.8-27B/Flash-Next, Gemma 4, GLM-5.3-Flash, Hy4-Flash, Inkling 2 Mini, ERNIE-5.5-Flash.
+- **Pack Mistral 5 tout-en-un (`.basalt`)** : [jesdga/Mistral-5-Nano-Basalt](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) — `Mistral-5-Nano-Preview-MXFP4.basalt` (**55,15 Gio** avec vision Pixtral).
+  - Experts routés : **MXFP4 natif bit-exact** (calculés sur Tensor Cores INT8 contre les octets MXFP4 en place).
+  - Projections denses / attention / DeltaProduct / output head : **MXFP8 W8A8** sur Tensor Cores FP8 block-scaled de Blackwell.
+  - Cache KV ultra-compact : **6,4 Ko/position** en FP8/INT8 (`106 Mio` à 16K, `1,6 Gio` à 256K, **`6,4 Gio` à 1 048 576 tokens** — rappel exact validé jusqu'à 1,035M tokens).
+
+### Capacités clés sur Mistral 5
+
+1. **Vision Pixtral (`--vision dynamic`)** : encodeur 30 couches (3,1 Gio) en RAM épinglée, emprunte jusqu'à `0,85 Gio` de VRAM au cache d'experts pendant l'encodage puis les libère immédiatement pour le décodage (jusqu'à 1 540 px de côté, ratio conservé).
+2. **Spéculatif MTP + Lookup (`--spec 4`)** : bloc MTP intégré (ancre + 3 brouillons) + lookup glouton jusqu'à **31 tokens** sur les répétitions/structures, avec garantie bit-exacte par rapport au décodage simple.
+3. **Gestion mémoire hybride + multi-GPU (`--gpu-mode peer`)** : experts chauds en VRAM, reste en RAM épinglée (avec gestion explicite du plafond Windows host VMM) + calcul CPU parallèle des misses, ou répartition sur 2 à 6 cartes Blackwell en peer-to-peer.
+4. **Format Mistral v15 complet** : `reasoning_effort` (`low`/`high`/`max`), `tool_calls` streamés, `json_schema` / `json_object` contraints par grammaire.
+
+### Performances annoncées par le projet (doc officielle, `basalt-bench --kv int8 --max-context 32768`)
+
+| GPU Blackwell | Spéculatif | Conversation | Sortie structurée | Prose | Prefill 16K | Prefill 64K |
+|---|---|---:|---:|---:|---:|---:|
+| **RTX 5090** (400 W) | Off (`--spec 0`) | 204 tok/s | 203 tok/s | 203 tok/s | 11 620 tok/s | **11 956 tok/s** |
+| **RTX 5090** (400 W) | **MTP (`--spec 4`)** | **283 tok/s** | **447 tok/s** | **268 tok/s** | 11 620 tok/s | **11 956 tok/s** |
+| **RTX 5090 + RTX 5060 Ti** (peer) | **MTP (`--spec 4`)** | **302 tok/s** | 435 tok/s | **302 tok/s** | 11 588 tok/s | **11 991 tok/s** |
+| **RTX 5060 Ti 16 Go** (180 W) | Off (`--spec 0`) | 65 tok/s | 67 tok/s | 65 tok/s | 3 899 tok/s | — |
+| **RTX 5060 Ti 16 Go** (180 W) | **MTP (`--spec 4`)** | **80 tok/s** | **143 tok/s** | **79 tok/s** | 3 899 tok/s | — |
+
+### Commande reproductible (machine NVIDIA Blackwell uniquement)
+
+```powershell
+# Téléchargement du pack (55,15 Gio avec vision Pixtral)
+hf download jesdga/Mistral-5-Nano-Basalt Mistral-5-Nano-Preview-MXFP4.basalt --local-dir models
+
+# Vérification environnement (pilote R580+, cuBLAS 13, uv .venv)
+.\bin\basalt.exe doctor
+
+# Lancement serveur OpenAI/Anthropic avec Vision dynamique + MTP-4 + KV INT8
+.\bin\basalt.exe serve models\Mistral-5-Nano-Preview-MXFP4.basalt `
+  --vision dynamic --spec 4 --kv int8 --max-context 32768
+```
+
+---
+
+## 7. Guide de décision rapide pour de futures comparaisons IA
 
 Lorsqu'une IA est chargée de comparer ou re-tester ces moteurs sur ce PC :
 
