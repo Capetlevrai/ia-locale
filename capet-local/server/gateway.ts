@@ -265,6 +265,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
         (json.messages as Message[]).push({ role: "user", content: nudge(repeat) });
       }
       if (Array.isArray(json.messages)) fitReasoningEffort(json, hooks.efforts());
+      if (Array.isArray(json.messages) && isOrtaria) inlineOrtariaAssistantToolCalls(json);
       if (Array.isArray(json.messages) && !isOrtaria) await capReasoning(json, hooks);
       isCompletion = Array.isArray(json.messages);
       // Running timings on every streamed chunk: feeds the live tok/s counter (llama.cpp only).
@@ -329,6 +330,33 @@ interface ParsedToolCall {
   function: { name: string; arguments: string };
 }
 
+/**
+ * ds4-server's native Mistral v15 prompt renderer ignores structured `assistant.tool_calls`
+ * on follow-up turns. Serialize them back to `[TOOL_CALLS]name[ARGS]{...}` in `content`
+ * so multi-turn agent histories stay intact.
+ */
+function inlineOrtariaAssistantToolCalls(json: Record<string, unknown>): void {
+  const messages = json.messages;
+  if (!Array.isArray(messages)) return;
+  for (const raw of messages) {
+    if (!raw || typeof raw !== "object") continue;
+    const msg = raw as Record<string, unknown>;
+    if (msg.role !== "assistant" || !Array.isArray(msg.tool_calls) || msg.tool_calls.length === 0) continue;
+    const parts: string[] = [];
+    for (const tc of msg.tool_calls) {
+      if (!tc || typeof tc !== "object") continue;
+      const fn = (tc as { function?: { name?: unknown; arguments?: unknown } }).function;
+      if (!fn || typeof fn.name !== "string" || !fn.name) continue;
+      const args = typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments ?? {});
+      parts.push(`[TOOL_CALLS]${fn.name}[ARGS]${args}`);
+    }
+    if (parts.length === 0) continue;
+    const existing = typeof msg.content === "string" ? msg.content.trimEnd() : "";
+    msg.content = existing ? `${existing}\n${parts.join("")}` : parts.join("");
+    delete msg.tool_calls;
+  }
+}
+
 function parseMistralToolCalls(content: string): { text: string; toolCalls: ParsedToolCall[] } | null {
   const marker = "[TOOL_CALLS]";
   const first = content.indexOf(marker);
@@ -337,7 +365,9 @@ function parseMistralToolCalls(content: string): { text: string; toolCalls: Pars
   const rest = content.slice(first);
   const re = /\[TOOL_CALLS\]([A-Za-z0-9_.:-]+)\[ARGS\]/g;
   const matches = [...rest.matchAll(re)];
-  if (matches.length === 0) return null;
+  // Strict all-or-nothing: every `[TOOL_CALLS]` occurrence in `rest` must be a well-formed header starting at 0.
+  const markerCount = rest.split(marker).length - 1;
+  if (matches.length === 0 || matches.length !== markerCount || (matches[0]!.index ?? -1) !== 0) return null;
   const toolCalls: ParsedToolCall[] = [];
   for (let i = 0; i < matches.length; i += 1) {
     const m = matches[i]!;
