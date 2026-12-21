@@ -283,14 +283,22 @@ function isOrtaria(model: Pick<CatalogModel, "engine">): boolean {
   return model.engine === "ortaria";
 }
 
-/** Map a user VRAM budget (MiB) to Ortaria's VRAM expert cache count at 128K context.
- *  Measured on RTX 4090 (128K ctx, DS4_M5_VISION_CACHE_MB=0): fixed GPU overhead ~8.1 GiB
- *  (2.53 GiB KV + 4.36 GiB resident dense + CUDA/WDDM buffers), ~2.58 MiB per expert slot.
- *  18 GiB budget -> ~4004 experts (~17.6 GiB total, ~6.58 GiB free for OBS/Twitch). */
-export function ortariaExpertsForBudget(model: Pick<CatalogModel, "ortaria">, budgetMiB: number | null): number {
+/** Map a VRAM budget (MiB) to Ortaria's VRAM expert cache count at 128K context.
+ *  Measured on RTX 4090 (128K ctx, DS4_M5_VISION_CACHE_MB=0): fixed GPU footprint is
+ *  6.96 GiB planned (KV 2.53 + buffers 0.07 + resident 4.36 = 7127 MiB), ~2.58 MiB/expert.
+ *  - Explicit user budget (e.g. 18 GiB before launching OBS): uses 8100 MiB overhead -> ~4004 experts (~6.58 GiB free).
+ *  - Auto mode (derived from live `freeBefore - 1024 MiB`, which already excludes Jump Desktop / OBS / desktop):
+ *    uses 7250 MiB overhead so a clean 24 GB GPU gets ~6050–6200 experts while an active screen-share/OBS
+ *    session automatically steps down (e.g. ~5450 experts) to keep >=1.2 GiB free and avoid WDDM throttling. */
+export function ortariaExpertsForBudget(
+  model: Pick<CatalogModel, "ortaria">,
+  budgetMiB: number | null,
+  explicitBudget = true,
+): number {
   const maxExperts = model.ortaria?.cacheExperts ?? 6200;
   if (budgetMiB === null) return maxExperts;
-  return Math.max(1500, Math.min(maxExperts, Math.floor((budgetMiB - 8100) / 2.58)));
+  const overheadMiB = explicitBudget ? 8100 : 7250;
+  return Math.max(1500, Math.min(maxExperts, Math.floor((budgetMiB - overheadMiB) / 2.58)));
 }
 
 function buildOrtariaArgs(plan: EnginePlan, cacheExpertsOverride?: number): string[] {
@@ -796,8 +804,8 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     let adjustMiB = calibrate ? storedAdjust(key) : 0;
     let recalibrated = false;
     let memoryRetried = false;
-    const effectiveOrtariaBudget = plan.budgetMiB !== null || vmCapped ? budgetMiB : null;
-    let ortariaExperts = ortariaExpertsForBudget(plan.model, effectiveOrtariaBudget);
+    const effectiveOrtariaBudget = budgetMiB;
+    let ortariaExperts = ortariaExpertsForBudget(plan.model, effectiveOrtariaBudget, plan.budgetMiB !== null);
     const pin = await pinTo(plan, gpuInfo);
 
     // One automatic retry with less VRAM if the engine dies for lack of memory.
