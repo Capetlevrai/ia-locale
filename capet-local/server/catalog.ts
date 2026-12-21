@@ -282,9 +282,9 @@ export const ORTARIA_RUNTIME = {
   tag: "runtime-ortaria-win-v1",
   asset: "ortaria-win-v1.zip",
   dirName: "ortaria-win-v1",
-  size: 458381408,
+  size: 458382575,
   sizeMb: 438,
-  sha256: "0bc6faff320e849ceb471f3892f99618298fc2111e35daa13168cfc7c9d85acc",
+  sha256: "3952ba46f37e77148f7055ec7d7be678f5cee773e36de6b16d9838c6f37c6974",
 } as const;
 
 export const RUNTIME = {

@@ -107,13 +107,14 @@ export default function contribute(server: PluginServerContext) {
   }
 
   function ortariaEligible(card: GpuInfo | null, ramGb: number): boolean {
-    return (
-      process.platform === "win32" &&
-      process.arch === "x64" &&
-      card?.vendor === "nvidia" &&
-      Math.round(card.vramTotalMiB / 1024) >= 24 &&
-      ramGb >= 30
-    );
+    if (process.platform !== "win32" || process.arch !== "x64") return false;
+    if (card?.vendor !== "nvidia") return false;
+    if (Math.round(card.vramTotalMiB / 1024) < 24 || ramGb < 30) return false;
+    // Matches the fatbin architectures: sm_86 (RTX 3090), sm_89 (RTX 4090), sm_120+ (RTX 5090 / Blackwell).
+    const capOk = card.computeCap === 8.6 || card.computeCap === 8.9 || card.computeCap >= 12.0;
+    // CUDA 13.x minor version compatibility requires R580+ driver branch.
+    const driverOk = (card.driverMajor ?? 0) >= 580;
+    return capOk && driverOk;
   }
 
   /** Unified model download (RPC + /capet/ admin): installs & verifies Ortaria runtime BEFORE fetching 45.7 GB GGUF. */
@@ -793,7 +794,15 @@ export default function contribute(server: PluginServerContext) {
           tier,
           ramTooLow: !hasRam,
           installed,
-          download: jobProgress(`model:${m.id}`),
+          download: (() => {
+            const modelJob = jobProgress(`model:${m.id}`);
+            if (modelJob?.state === "running") return modelJob;
+            if (m.engine === "ortaria") {
+              const rtJob = ortariaRuntimeDownload();
+              if (rtJob && (rtJob.state === "running" || rtJob.state === "error")) return rtJob;
+            }
+            return modelJob;
+          })(),
           features: {
             mtp: m.mtp,
             dflash: !!m.dflash,
@@ -879,6 +888,7 @@ export default function contribute(server: PluginServerContext) {
     cancelJob(`model:${modelId}`);
     cancelJob(`dflash:${modelId}`);
     cancelMtpPatch(`mtp:${modelId}`);
+    if (findModel(modelId)?.engine === "ortaria") cancelJob("runtime-ortaria");
     return { ok: true };
   });
 

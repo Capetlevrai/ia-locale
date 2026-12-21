@@ -19,6 +19,8 @@ export interface GpuInfo {
   vramFreeMiB: number;
   /** CUDA compute capability, 0 for other vendors. */
   computeCap: number;
+  /** Major NVIDIA driver version (e.g. 621 for 621.01), undefined for other vendors. */
+  driverMajor?: number;
   /** PCI device id of the chip (0x7550 for an RX 9070 XT), 0 when unknown. */
   deviceId: number;
 }

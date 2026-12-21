@@ -31,7 +31,7 @@ export async function detectNvidiaGpu(): Promise<GpuInfo | null> {
   try {
     const { stdout } = await execCommand(
       "nvidia-smi",
-      ["--query-gpu=index,name,memory.total,memory.used,memory.free,compute_cap", "--format=csv,noheader,nounits"],
+      ["--query-gpu=index,name,memory.total,memory.used,memory.free,compute_cap,driver_version", "--format=csv,noheader,nounits"],
       { timeout: 10_000 },
     );
     const gpus = stdout
@@ -39,16 +39,20 @@ export async function detectNvidiaGpu(): Promise<GpuInfo | null> {
       .split(/\r?\n/)
       .map((line) => line.split(",").map((s) => s.trim()))
       .filter((f) => f.length >= 6)
-      .map(([index, name, total, used, free, cap]) => ({
-        vendor: "nvidia" as const,
-        index: Number(index),
-        name,
-        vramTotalMiB: Number(total),
-        vramUsedMiB: Number(used),
-        vramFreeMiB: Number(free),
-        computeCap: Number(cap),
-        deviceId: 0,
-      }));
+      .map(([index, name, total, used, free, cap, driver]) => {
+        const majorMatch = (driver ?? "").match(/^(\d+)/);
+        return {
+          vendor: "nvidia" as const,
+          index: Number(index),
+          name,
+          vramTotalMiB: Number(total),
+          vramUsedMiB: Number(used),
+          vramFreeMiB: Number(free),
+          computeCap: Number(cap),
+          driverMajor: majorMatch ? Number(majorMatch[1]) : undefined,
+          deviceId: 0,
+        };
+      });
     return biggest(gpus);
   } catch {
     return null;
