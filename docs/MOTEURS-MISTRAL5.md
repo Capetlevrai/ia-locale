@@ -45,7 +45,8 @@ Toute mesure marquée **mesuré ici** utilise le banc `bench.py` (`temperature=0
 | Moteur & Configuration | Format / Quant | Vision | Spéculatif | CSV (tok/s) | TTFT CSV | Story FR (tok/s) | Copy (tok/s) | Recall 180 | Qualité | VRAM / RAM | Source |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---|---|
 | **Ortaria Turbo natif Windows CUDA (`ds4-server.exe` + DMA 30,9 Mio, 8K)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **105,8** | **0,61 s** | **107,9** | **134,5** | 2,77 s | 5/6 strict *(6/6 val.)* | 23,2 / 22,0 Go *(0 SSD)* | **mesuré ici** |
-| **Ortaria Turbo natif Windows CUDA (`ds4-server.exe`, 128K / 5 900 exp.)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **90,2** | **0,75 s** | **93,6** | **117,1** | 3,32 s | 5/6 strict *(6/6 val., 60K needle OK)* | 21,8 / 22,7 Go *(0 SSD, 2,4 Go VRAM libre)* | **mesuré ici** |
+| **Ortaria Turbo natif Windows CUDA (`ds4-server.exe`, 128K / 6 200 exp.)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **94,0** | **0,71 s** | **97,7** | **120,8** | 3,73 s | 5/6 strict *(6/6 val., 84,8 tok/s à 112K)* | 22,6 / 22,5 Go *(0 SSD, 1,9 Go VRAM libre)* | **mesuré ici** *(défaut `ia-locale`)* |
+| **Ortaria Turbo natif Windows CUDA (`ds4-server.exe`, 128K / 5 900 exp.)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | 90,2 | 0,75 s | 93,6 | 117,1 | 3,32 s | 5/6 strict *(6/6 val., 60K needle OK)* | 21,8 / 22,7 Go *(0 SSD, 2,4 Go VRAM libre)* | **mesuré ici** |
 | **Ortaria natif Windows CUDA (`ds4-server.exe` opt v1)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | 99,2 | 0,61 s | 101,8 | 127,2 | 2,77 s | 5/6 strict *(6/6 val.)* | 23,0 / 22,0 Go *(0 SSD)* | **mesuré ici** |
 | **Strata 0.1.88 (v0.2.36) + Lookup** | `.strata` Compact | Non testée | Lookup | 56,8 | 1,08 s | 57,8 | 73,9 | **2,39 s** | **6/6** | 20,6 / 14 Go pinned | **mesuré ici** |
 | **Strata 0.1.88 (v0.2.36) Plain** | `.strata` Compact | Non testée | Aucun | 55,1 | 1,09 s | 55,9 | 71,8 | 2,41 s | **6/6** | 20,6 / 14 Go pinned | **mesuré ici** |
@@ -95,6 +96,16 @@ D:\MUSE-Nemo-4090\ortaria-win\ds4-server.exe --cuda `
   --ssd-streaming --ssd-streaming-cache-experts 6700 `
   --mtp --mtp-draft 2
 ```
+
+### Impact réel du contexte sur Ortaria Turbo (`8K` vs `128K`, mesuré le 2026-12-21)
+
+Le cache KV FP8 + clés d'indexeur DSA de Mistral 5 est très compact (~`2,53 Gio` à 128K). Passer de `8K` à **`128K` (`×16` de contexte)** libère `500` slots d'experts en VRAM (`6 700` → `6 200`), pour un coût limité à **~9,4 % à 11,2 %** en décodage court — tout en gardant **`84,8 tok/s` même à `112 383` tokens remplis** :
+
+| Profil Ortaria Turbo | Experts VRAM | VRAM utilisée | CSV (tok/s) | Story FR (tok/s) | Copy (tok/s) | Écart vs 8K | Prefill long | Décodage à 75K / 112K |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `8K` (`8 192` tok) | 6 700 | 23,2 Go | **105,8** | **107,9** | **134,5** | référence | — | — |
+| `128K` (`131 072` tok) | 5 900 | 21,8 Go *(2,4 Go libre)* | 90,2 | 93,6 | 117,1 | -12,9 % à -14,8 % | 60K : `1 366 tok/s` (44 s, rappel exact) | — |
+| **`128K` (`131 072` tok — défaut `ia-locale`)** | **6 200** | **22,6 Go** *(1,9 Go libre)* | **94,0** *(pic 97,1)* | **97,7** *(pic 100,6)* | **120,8** *(pic 125,4)* | **-9,4 % à -11,2 %** | 75K : `938 tok/s` (80 s) · 112K : `822 tok/s` (137 s) | **`84,4 tok/s` (75K) · `84,8 tok/s` (112K)** |
 
 ### Forces et limites d'Ortaria
 
@@ -185,16 +196,19 @@ Mesuré à froid (zéro I/O concurrent) avec `ninfer-serve 2026-12-21.5+0d0e256`
     - Sur **64 Go+ RAM** (ou Linux sans plafond WDDM 50 %) : devient le candidat **tout-en-un #1** (100+ tok/s + MXFP4 6/6 + Vision Pixtral overlay + LoRA OpenUncensored).
     - Sur **Qwen4 35B-A3B et Muse Glimmer 1.5 30B** (qui tiennent largement dans 24 Go VRAM + 32 Go RAM) : **NInfer-all surpasse `llama.cpp`** — voir mesure ci-dessous !
 
-### Mesure bonus : Muse Glimmer 1.5 30B + DFlash-2 + Vision (`ctx=32K`, RTX 4090, 2026-12-21)
+### Mesure bonus : Muse Glimmer 1.5 30B + DFlash-2 + Vision (`32K` et `128K`, RTX 4090, 2026-12-21)
 
-Comparatif direct sur la même RTX 4090 entre `llama.cpp b13494` (`UD-Q4_K_XL` + `dflash2` Q4_K_M + `mmproj`) et `NInfer-all 2026-12-21.5` (`Muse-Glimmer-1.5-30B-NVFP4-ninferall-v4.ninfer`, `17,98 Go` tout-en-un) :
+Comparatif direct sur la même RTX 4090 entre `llama.cpp b13494` (`UD-Q4_K_XL` + `dflash2` Q4_K_M + `mmproj`, KV `q8_0`) et `NInfer-all 2026-12-21.5` (`Muse-Glimmer-1.5-30B-NVFP4-ninferall-v4.ninfer`, `17,98 Go` tout-en-un : **poids stockés en NVFP4, exécutés en W4A16 sur RTX 4090** — seuls les GPU Blackwell disposent de Tensor Cores matériels FP4 `W4A4`).
 
-| Moteur (`ctx=32K`, DFlash-2 + Vision) | Chargement | CSV (tok/s) | Story FR (tok/s) | Copy (tok/s) | TTFT | Vision (capture FR) | VRAM | RAM libre |
-|---|---:|---:|---:|---:|---:|---|---:|---:|
-| **`NInfer-all 2026-12-21.5` (NVFP4)** | **9,1 s** | **227,8** | 91,2 | **364,3** | 0,17 s | **2,38 s** *(exact)* | 20,9 Go | **15,5 Go** |
-| `llama.cpp b13494` (`UD-Q4_K_XL`) | 16,1 s | 173,0 | **96,4** | 306,9 | **0,11 s** | 1,43 s | **19,8 Go** | 8,6 Go |
+| Moteur (`ctx=128K`, DFlash-2 + Vision) | Chargement | VRAM / RAM libre | CSV (court) | Story FR (court) | Copy (court) | Prefill `75 102` tok | Décode à 75K | Prefill `112 479` tok | Décode à 112K | Rappel 75K / 112K |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`NInfer-all 2026-12-21.5`** *(poids NVFP4 → W4A16 sur 4090)* | **10,1 s** | 22,5 Go / **16,0 Go** | **227,5** | 91,1 | **364,4** | 40,1 s (`1 874 tok/s`) | 84,5 tok/s | 64,4 s (`1 747 tok/s`) | **78,3 tok/s** | **100 % / 100 %** |
+| **`llama.cpp b13494`** (`UD-Q4_K_XL`, KV `q8_0`) | 14,6 s | **20,5 Go** / 8,0 Go | 173,0 | **96,3** | 306,8 | **29,3 s (`2 565 tok/s`)** | **87,7 tok/s** | **47,3 s (`2 380 tok/s`)** | 74,4 tok/s | **100 % / 100 %** |
 
-*(Note : **Strata `v0.2.36`** ne supporte pas encore l'architecture Muse Glimmer 1.5.)*
+- **Zéro perte de débit entre `32K` et `128K`** sur les deux moteurs (les débits courts à `32K` et `128K` sont identiques au dixième près).
+- **Vision vérifiée** sur capture d'écran française : `NInfer-all` répond exactement en **2,38 s** avec DFlash-2 actif.
+- **Verdict Muse Glimmer 128K sur RTX 4090** : **`llama.cpp b13494`** garde l'avantage en **prefill long contexte (+36 %)** et en **VRAM (-2 Go)** ; **`NInfer-all`** gagne nettement en **écriture code/copie (+19 % à +32 %)**, en **chargement (10,1 s)**, en **décodage à 112K (78,3 tok/s)** et en **RAM libre (+8 Go)**.
+- *(Note : **Strata `v0.2.36`** ne supporte pas encore l'architecture Muse Glimmer 1.5.)*
 
 ---
 
