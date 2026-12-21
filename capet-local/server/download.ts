@@ -130,6 +130,7 @@ export function startJob(key: string, label: string, files: DownloadFile[], afte
         progress.done = finished;
       }
       if (after) await after();
+      if (abort.signal.aborted) throw new Error("Annulé");
       progress.state = "done";
     } catch (error) {
       progress.state = "error";

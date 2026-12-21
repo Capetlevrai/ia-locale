@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StringDecoder } from "node:string_decoder";
 import { ENGINE_PORT, GATEWAY_PORT } from "./paths";
@@ -352,7 +352,7 @@ function parseMistralToolCalls(content: string): { text: string; toolCalls: Pars
       continue;
     }
     toolCalls.push({
-      id: `call_ort_${i}_${createHash("sha1").update(`${name}:${rawArgs}:${i}`).digest("hex").slice(0, 8)}`,
+      id: `call_ort_${i}_${randomBytes(4).toString("hex")}`,
       type: "function",
       function: { name, arguments: rawArgs },
     });

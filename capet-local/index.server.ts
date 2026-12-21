@@ -307,7 +307,7 @@ export default function contribute(server: PluginServerContext) {
     if (!exe) {
       throw new Error(
         model.engine === "ortaria"
-          ? `Ce modèle demande le moteur Ortaria ds4-server dans ${paths.runtime}\\${model.runtimeTag ?? "ortaria-win-sm89"} (ou CAPET_ORTARIA_BIN).`
+          ? `Ce modèle demande le moteur Ortaria ds4-server dans ${paths.runtime}\\${model.runtimeTag ?? ORTARIA_RUNTIME.dirName} (ou CAPET_ORTARIA_BIN).`
           : model.runtimeTag
             ? `Ce modèle demande un moteur llama.cpp ${model.runtimeTag} dans ${paths.runtime}`
             : "Le moteur llama.cpp n'est pas installé",
@@ -752,7 +752,7 @@ export default function contribute(server: PluginServerContext) {
     const selectedEngine = selected?.engine ?? "llama";
     const runtimeInstalled = !!findServerExe(wanted, selectedTag, selectedEngine);
     const activeVariant = runtimeInstalled ? ((engine.isReady() ? engine.currentPlan()?.variant : null) ?? variant) : wanted;
-    const activeTag = selectedTag ?? (engine.isReady() ? engine.currentPlan()?.model.runtimeTag : undefined);
+    const activeTag = selectedTag;
     const activeEngine = selectedEngine;
 
     return {

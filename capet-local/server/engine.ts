@@ -844,6 +844,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
       if (outcome === "memory" && isOrtaria(plan.model) && ortariaExperts > 5600) {
         ortariaExperts = Math.max(5600, ortariaExperts - 300);
         status.notice = `VRAM juste pour Ortaria : passage automatique à ${ortariaExperts} experts en VRAM pour garder le contexte 128K.`;
+        status.error = null;
         status.state = "starting";
         await new Promise((resolve) => setTimeout(resolve, 1500));
         continue;
