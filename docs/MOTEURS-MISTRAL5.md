@@ -44,12 +44,14 @@ Toute mesure marquée **mesuré ici** utilise le banc `bench.py` (`temperature=0
 
 | Moteur & Configuration | Format / Quant | Vision | Spéculatif | CSV (tok/s) | TTFT CSV | Story FR (tok/s) | Copy (tok/s) | Recall 180 | Qualité | VRAM / RAM | Source |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---|---|
-| **Ortaria natif Windows CUDA (`ds4-server.exe` opt)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **99,2** | **0,61 s** | **101,8** | **127,2** | 2,77 s | 5/6 strict *(6/6 val.)* | 23,0 / 22,0 Go | **mesuré ici** |
-| **NInfer-all `2026-12-21.5`** *(Windows CUDA 13.4)* | `.ninfer` v4 **MXFP4** (56,91 Go) | **Oui (Pixtral overlay, 0,1 Go VRAM)** | **MTP-2 + Lookup 8-gram** | *en cours* | *en cours* | *en cours* | *en cours* | *en cours* | *en cours* | *en cours* | **en cours** *(doc 4090 Linux : 101,9–119,7 RAM / 70,9 disque)* |
+| **Ortaria Turbo natif Windows CUDA (`ds4-server.exe` + DMA 30,9 Mio)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | **105,8** | **0,61 s** | **107,9** | **134,5** | 2,77 s | 5/6 strict *(6/6 val.)* | 23,2 / 22,0 Go *(0 SSD)* | **mesuré ici** |
+| **Ortaria natif Windows CUDA (`ds4-server.exe` opt v1)** | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | 99,2 | 0,61 s | 101,8 | 127,2 | 2,77 s | 5/6 strict *(6/6 val.)* | 23,0 / 22,0 Go *(0 SSD)* | **mesuré ici** |
 | **Strata 0.1.88 (v0.2.36) + Lookup** | `.strata` Compact | Non testée | Lookup | 56,8 | 1,08 s | 57,8 | 73,9 | **2,39 s** | **6/6** | 20,6 / 14 Go pinned | **mesuré ici** |
 | **Strata 0.1.88 (v0.2.36) Plain** | `.strata` Compact | Non testée | Aucun | 55,1 | 1,09 s | 55,9 | 71,8 | 2,41 s | **6/6** | 20,6 / 14 Go pinned | **mesuré ici** |
 | **llama.cpp `b13494`** (`AtomicChat`) | GGUF `Q3_K_M` (44,3 Go) | **Oui (`mmproj-Q8_0` CPU, 0 Mo VRAM)** | Aucun *(MTP plus lent en attente PR #35025)* | 56,7 | 0,73 s | 56,9 | 56,6 | 5,41 s | 5/6 strict *(6/6 val.)* | 22,5 / 21,7 Go | **mesuré ici** |
 | **Strata 0.1.88 + DMTP-5 (512/512)** | `.strata` Compact + DMTP-5 | Non testée | DMTP-5 + Lookup | 39,7 | 2,50 s | 34,4 | 42,6 | 2,66 s | **6/6** | 21,2 / 14 Go pinned | **mesuré ici** |
+| **NInfer-all `2026-12-21.5` Host (12 Go pinned + Vision)** | `.ninfer` v4 **MXFP4** (56,91 Go) | **Oui (Pixtral overlay, 208 Mio fen. GPU)** | **MTP-2 + Lookup 8** | 17,4 | 3,02 s | 19,5 | 25,5 | 7,26 s | **6/6 strict** | 23,4 Go / ~14,4 Go + SSD | **mesuré ici** *(bridé par 32 Go RAM : 26 Go experts sur SSD ; doc 64 Go+ RAM : 102–136 tok/s)* |
+| **NInfer-all `2026-12-21.5` Disk + Vision** | `.ninfer` v4 **MXFP4** (56,91 Go) | **Oui (Pixtral overlay, 208 Mio fen. GPU)** | **MTP-2 + Lookup 8** | 14,6 | 3,54 s | 14,8 | 23,4 | 20,62 s | **6/6 strict** | 23,4 Go / 9,0 Go libre | **mesuré ici** |
 | **Ortaria WSL2** (`NemoChonk-3090`) | GGUF `Q3K-GPTQ` (45,68 Go) | Non | MTP-2 | 14,8 | 4,02 s | 14,6 | 22,2 | 17,54 s | 5/6 | 23,2 / 21,5 Go | **mesuré ici** *(abandonné)* |
 | **Basalt `v0.10.0`** *(Blackwell only, `sm_120`/`sm_121`)* | `.basalt` **MXFP4 + MXFP8** (55,15 Go) | **Oui (Pixtral `--vision dynamic`, 0 Go résident)** | **MTP (`--spec 4`) + Lookup 31 tok** | *N/A sur 4090* | *N/A* | *N/A* | *N/A* | *N/A* | *1M ctx validé* | RTX 5090 / 5060 Ti / DGX Spark | **doc projet** *(5090 : 268–447 tok/s ; 5060 Ti : 79–143 tok/s)* |
 
@@ -67,27 +69,35 @@ Sous WSL2, les transferts DMA PCIe épinglés subissent le surcoût WDDM/Hyper-V
 
 1. **Compatibilité POSIX/Win32 (`ds4_win32_compat.h`)** : `off_t`/`_stat64` 64 bits, `_O_BINARY`, primitives `pthread` sur `SRWLOCK`/`CONDITION_VARIABLE`/`INIT_ONCE`, `mmap`/`munmap`, Winsock2, atomiques MSVC 1/2/4/8 octets.
 2. **Lecture SSD vraiment parallèle (`FILE_FLAG_OVERLAPPED`)** : `_open()` sur Windows sérialisait les 8 threads `pread()`. Le passage par `ReOpenFile(..., FILE_FLAG_OVERLAPPED)` + événement `OVERLAPPED` par thread divise par deux le chargement à froid des 14 896 experts (**17,2–20,2 s** au lieu de 34,2 s en synchrone et 99 s sous WSL2).
-3. **Gestion du plafond WDDM 50 % (`ds4.c`)** : `6 700` experts en VRAM (~23,0 Go), **44 chunks épinglés `cudaHostAlloc`** (~14,5 Go, avec réserve de 2 chunks ~640 Mio pour les buffers de travail) et **21 chunks `VirtualAlloc` paginés** (~6,5 Go) pour les experts les plus froids. Les **11 525 experts de `hotlist.txt`** tiennent intégralement en VRAM + RAM DMA épinglée → **0 lecture disque en inférence**.
+3. **Gestion du plafond WDDM 50 % (`ds4.c`) + tampon DMA bidirectionnel 30,9 Mio** : `6 700` experts en VRAM (~23,2 Go), **44 chunks épinglés `cudaHostAlloc`** (~14,5 Go, avec réserve de 2 chunks ~640 Mio pour les buffers de travail) et **21 chunks `VirtualAlloc` paginés** (~6,5 Go) pour les experts les plus froids, transférés via un **tampon de staging DMA épinglé de 30,9 Mio** (`Mistral 5 Windows pageable expert staging: enabled`, +5,7 % à +6,9 % mesurés sans aucune perte de qualité). Les **11 525 experts de `hotlist.txt`** tiennent intégralement en VRAM + RAM DMA épinglée → **0 lecture disque en inférence**.
 4. **Compilation reproductible (`build_win_cuda.ps1`)** : VS 2022 BuildTools (`vcvars64.bat`, évite le crash `cudafe++` de MSVC 19.51/VS 18) + CUDA 13.1 `nvcc -allow-unsupported-compiler -arch=sm_89 -O3 --use_fast_math -std=c++17 -Xcompiler "/O2 /arch:AVX2"`.
 
-### Commande optimale vérifiée (Windows 11, RTX 4090 24 Go / 32 Go RAM)
+### Commande optimale vérifiée (`run_win_turbo.ps1`, Windows 11, RTX 4090 24 Go / 32 Go RAM)
 
 ```powershell
+$env:DS4_CUDA_NO_Q8_F16_CACHE = "1"
+$env:DS4_CUDA_END_STREAM_SYNC = "1"
+$env:DS4_CUDA_MODEL_COPY_CHUNK_MB = "16"
 $env:DS4_M5_RAM_TIER = "1"
 $env:DS4_M5_HOTLIST = "D:\MUSE-Nemo-4090\ortaria-win\assets\hotlist.txt"
 $env:DS4_M5_SHADOW_SLOTS = "0"
+$env:DS4_M5_SEG_GRAPH = "1"
+$env:DS4_M5_ADAPT_TOTAL = "1200"
+$env:DS4_M5_PREFILL_CHUNK = "512"
+$env:DS4_M5_LONG_CHUNK = "512"
+$env:DS4_M5_MTP_DRAFT_VOCAB = "98304"
 
-D:\MUSE-Nemo-4090\ortaria-win\ds4-server.exe `
+D:\MUSE-Nemo-4090\ortaria-win\ds4-server.exe --cuda `
   -m D:\MUSE-Nemo-4090\nano-q8d-q3k-opt.gguf `
   --host 127.0.0.1 --port 8191 `
   -c 8192 `
-  --ssd-streaming-cache-experts 6700 `
+  --ssd-streaming --ssd-streaming-cache-experts 6700 `
   --mtp --mtp-draft 2
 ```
 
 ### Forces et limites d'Ortaria
 
-- **Forces** : vitesse record en génération pure sur 24 Go VRAM (`99,2–127,2 tok/s`), binaire C/CUDA autonome léger, zéro Python, MTP-2 très rentable (+75 % vs `llama.cpp` et `Strata Lookup`).
+- **Forces** : vitesse record absolue sur RTX 4090 24 Go + 32 Go RAM (**`105,8` CSV / `107,9` Story FR / `134,5` Copy tok/s**, TTFT `0,61 s`, chargement `18–20 s`), binaire C/CUDA autonome léger, zéro Python, **0 lecture SSD en inférence** sur 32 Go RAM.
 - **Limites** :
   - **Pas de vision Mistral 5** (pas de projecteur Pixtral intégré).
   - **Quantification Q3_K-GPTQ** (plus compressée que MXFP4 natif).
@@ -155,9 +165,24 @@ $model = "D:\MUSE-Nemo-4090\ninfer-all\models\NemoChonk-Nano-95B-A7B-Preview-MXF
   --vision --vision-residency overlay
 ```
 
-### Mesures locales RTX 4090 (Windows 11)
+### Mesures locales RTX 4090 (Windows 11, 32 Go RAM — mesuré le 2026-12-21)
 
-> **Statut au 2026-12-21** : téléchargement du binaire `2026-12-21.5` et de l'artefact MXFP4 `56,91 Go` en cours dans `D:\MUSE-Nemo-4090\ninfer-all\`. Cette section sera complétée avec nos chiffres vérifiés (`bench.py` + test Vision Pixtral) dès la fin du téléchargement et la libération du GPU.
+Mesuré à froid (zéro I/O concurrent) avec `ninfer-serve 2026-12-21.5+0d0e256` et `NemoChonk-Nano-95B-A7B-Preview-MXFP4-ninferall-v4.ninfer` (`56,91 Go`), `ctx=8192`, `--spec mtp --draft-tokens 2 --lookup-ngram 8 --vision --vision-residency overlay` :
+
+| Profil NInfer-all | Chargement | CSV (tok/s) | TTFT CSV | Story FR (tok/s) | Copy (tok/s) | Recall 180 | Qualité | VRAM / RAM libre |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **Host (`--expert-host-mib 12288`) + Vision overlay** | 38,7 s | **17,4** | 3,02 s | **19,5** | **25,5** | 7,26 s | **6/6 strict** | 23,4 Go / 3,3 Go libre |
+| **Disk (`--expert-residency disk`) + Vision overlay** | 15,1 s | 14,6 | 3,54 s | 14,8 | 23,4 | 20,62 s | **6/6 strict** | 23,4 Go / 9,0 Go libre |
+
+- **Qualité MXFP4 : 6/6 strict parfait** (`calc=9210`, `sort=[-2, 0, 3, 7, 11]`, `call` JSON exact, `python=[8, 5, 2]` sans guillemets, `fr=B39`, `recall=K1062`).
+- **Vision Pixtral overlay : validée et précise** : sur une capture d'écran d'interface française (`2 135` tokens prompt dont image, `180` tokens générés dont `116` de réflexion), réponse exacte caractère par caractère en **17,46 s** sans aucun surcoût VRAM (les 3 120 Mio de l'encodeur Pixtral restent en RAM épinglée et streamés via une fenêtre GPU de `208 Mio`).
+- **Pourquoi `17–25 tok/s` ici contre `102–136 tok/s` sur la doc 4090 Linux ?**
+  - L'artefact MXFP4 contient **50,8 Gio d'experts routés** (`51 984 Mio`).
+  - Sur Windows 11 **32 Go RAM**, la limite WDDM d'épinglage (~14,5 Go) doit être partagée entre l'encodeur Vision (`3,1 Go`), le cache contexte (`4,4 Go`), l'embedding (`1,5 Go`) et les experts hôtes (`9,55 Go` épinglés + `4,90 Go` verrouillés). Avec `11,18 Go` de cache VRAM GPU, **environ 26 Go d'experts restent lus sur le SSD NVMe à chaque token** (`42 432 MiB read from the artifact's files` dans les logs).
+  - **Verdict NInfer-all sur Mistral 5** :
+    - Sur **32 Go RAM Windows** : **5,5× à 6× plus lent qu'Ortaria Turbo** (`17–25` vs `106–134 tok/s`), car MXFP4 déborde sur le SSD.
+    - Sur **64 Go+ RAM** (ou Linux sans plafond WDDM 50 %) : devient le candidat **tout-en-un #1** (100+ tok/s + MXFP4 6/6 + Vision Pixtral overlay + LoRA OpenUncensored).
+    - Sur **Qwen4 35B-A3B et Muse Glimmer 1.5 30B** (qui tiennent largement dans 24 Go VRAM + 32 Go RAM) : reste un candidat majeur à tester sur notre RTX 4090.
 
 ---
 
