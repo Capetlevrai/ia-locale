@@ -110,6 +110,31 @@ Pour maximiser la mémoire utile et accélérer la première réponse (surtout s
 - **Isolation MCP et découvertes externes** : `mcp.enableProjectConfig: false`, `tools.commandNotices: false` et blocage des providers tiers (`claude`, `codex`, `cursor`, `gemini`, `opencode`, `windsurf`, `cline`, `vscode`, `claude-plugins`, `agent-plugins`, `mcp-json`, `omp-plugins`, `agents`) pour qu'aucun MCP ou skill installé ailleurs sur le PC ne vienne gonfler le contexte en silence.
 - **Indicateur de contexte recalibré** : `OMP_BASE_TOKENS` passé de `8300` à `5500` dans `capet-local/server/catalog.ts`.
 
+## Conseil : désactiver OpenCode dans Paseo
+
+IA locale fonctionne avec **Oh My Pi**, pas avec OpenCode. Si OpenCode est installé sur le PC, Paseo
+le démarre quand même en arrière-plan pour vérifier sa disponibilité, dans les dossiers de sa barre
+latérale. OpenCode y lance alors les serveurs MCP de sa propre configuration (navigateur, Blender,
+contrôle de la souris...) et les garde ouverts.
+
+Mesuré le 24 décembre 2026 (Windows 11, 32 Go de RAM, Paseo 0.22.2, 3 serveurs MCP actifs dans
+OpenCode) :
+
+| Dossiers chargés par OpenCode | Processus | Mémoire réservée |
+| ---: | ---: | ---: |
+| 56 | 898 | 19,5 Go |
+| 94 | 1 505 | 32,3 Go |
+
+C'est un cas extrême, avec beaucoup de dossiers de test, mais le coût augmente avec chaque dossier.
+Cette mémoire manque ensuite au modèle : faute de mémoire virtuelle, Windows n'a laissé que 10 Go de
+la carte au moteur au lieu de 19, avec une écriture plus lente. Les agents Oh My Pi restés ouverts
+comptaient aussi dans ce total (environ 0,6 Go chacun).
+
+**À faire si OpenCode ne sert pas dans Paseo :** dans les réglages de Paseo, liste des agents
+(providers), désactiver **OpenCode**, puis redémarrer Paseo. OpenCode reste installé et utilisable en
+dehors de Paseo, et se réactive au même endroit. Archiver aussi les conversations et les dossiers qui
+ne servent plus.
+
 ## Autres moteurs suivis
 
 Le plugin tourne sur llama.cpp. On suit et on mesure quatre autres moteurs (Strata, PolyStrata,
