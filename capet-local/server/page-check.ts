@@ -179,6 +179,11 @@ export default function (pi) {
       const stuck = failures >= 3 ? "\\n" + failures + " essais sans succès : n'édite plus par morceaux. Réécris " + named + " en entier avec write, en plus simple et avec des lignes courtes." : "";
       return { content: [...event.content, { type: "text", text: note + stuck }] };
     } catch (error) {
+      // A page stuck in a loop never finishes loading: that is a finding, not a failed check.
+      if (/navigation timeout/i.test(String(error))) {
+        failures += 1;
+        return { content: [...event.content, { type: "text", text: "Vérification dans Chrome : la page se bloque à l'ouverture (boucle infinie, souvent un while dont la condition ne devient jamais fausse). Corrige-la." }] };
+      }
       pi.logger?.debug?.("page check skipped", { error: String(error) });
     } finally {
       const proc = browser?.process?.();
