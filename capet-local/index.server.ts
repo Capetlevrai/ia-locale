@@ -23,6 +23,7 @@ import * as engine from "./server/engine";
 import { callsInFlight, gatewayError, recentCalls, startGateway, stopGateway } from "./server/gateway";
 import * as stats from "./server/stats";
 import { detectGpu, findOmp, hasNpx, ompVersion, rocmCard } from "./server/hardware";
+import { PAGE_CHECK } from "./server/page-check";
 import { LOCAL_MODEL_ID, OMP_CLOUD_KEYS, OMP_CONFIG, writeOmpConfig } from "./server/omp";
 import { GATEWAY_PORT, paths, PROVIDER_ID } from "./server/paths";
 import { findServerExe, installOrtariaRuntime, installRuntime, ortariaRuntimeDownload, runtimeDownload, runtimeLabel } from "./server/runtime";
@@ -53,7 +54,7 @@ export default function contribute(server: PluginServerContext) {
     if (!providerRegistered) {
       providerRegistered = true;
       // Paseo probes the provider right away: OMP's config must exist first.
-      void (existsSync(OMP_CONFIG) ? Promise.resolve() : plan().then(syncAgentConfig).catch(() => {}))
+      void plan().then(syncAgentConfig).catch(() => {})
         .then(() => registerProvider(paseo))
         .then(() => refreshProvider(paseo))
         .catch(() => {
@@ -395,10 +396,10 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     const ctx = contextFor(p, card);
-    writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature }], p.model.id, enabledMcps(values), {
+    writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature, lowEffort: p.streamer && p.speculative === "dflash" }], p.model.id, enabledMcps(values), {
       local: values.localCompaction,
       percent: values.compactPercent,
-    });
+    }, values.streamer && values.streamerFiles);
     // Paseo caches the provider's model list: re-probe when the model or its context
     // changes, so every agent's model picker shows the name of the model that answers.
     const exposed = `${p.model.id}|${ctx}`;
@@ -506,7 +507,7 @@ export default function contribute(server: PluginServerContext) {
         "--no-lsp",
         "--no-extensions",
         ...(values.streamer && values.streamerFiles
-          ? ["--tools", "read,edit,write", "--no-skills", "--system-prompt",
+          ? [...(existsSync(PAGE_CHECK) ? ["--extension", PAGE_CHECK] : []), "--tools", "read,edit,write", "--no-skills", "--system-prompt",
               "Tu es un agent de programmation local. Réponds brièvement dans la langue de la demande. Respecte les instructions du projet. Utilise read avant de modifier un fichier existant, edit pour une modification et write pour créer un fichier. Préserve les changements de l’utilisateur et ne modifie que les fichiers demandés. Vérifie le résultat."]
           : ["--tools", "read,bash,edit,write,grep,glob,web_search,ask"]),
         "--config",

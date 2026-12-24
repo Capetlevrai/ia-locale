@@ -28,3 +28,25 @@ Sur cette RTX 4090, l’agent de fichiers a créé stats.ts puis modifié la fon
 | llama.cpp sans graphes CUDA, seconde passe | 14,89 s | 1,24 s | 0 |
 
 Le profil retenu conserve llama.cpp et désactive les graphes CUDA uniquement dans le processus Muse en mode streamer. Le démarrage du premier moteur Muse évite une attente fixe de 1,5 s. Les changements de modèle la conservent. Le cache disque de Windows n’a pas été purgé. Les écarts de temps peuvent donc varier. Une réapplication identique du profil via la passerelle locale a conservé le PID et pris 0,05 s. Changer de modèle implique toujours un chargement complet.
+
+## Démarrage rapide et Tetris en une demande · 24 décembre 2026
+
+Demande envoyée telle quelle : « fait un jeu Tetris jouable sur navigateur ». Chaque jeu a été ouvert dans Chrome et testé au clavier.
+
+| Profil | Jeux sans défaut bloquant | Durée |
+|---|---:|---:|
+| Ancien profil, édition par numéros de ligne, effort faible (enregistré par OBS) | 0 / 1 | 53 s moteur éteint |
+| Édition par texte, efforts faible et moyen, sans vérification | 4 / 6 (dont un avec erreur au chargement) | 19 à 36 s moteur chargé |
+| Édition par texte, vérification Chrome, effort faible | 5 / 5 | 31 à 36 s chargé, 40 s moteur éteint |
+
+Profil retenu pour Muse en mode streamer :
+
+- Poids lus directement sur le SSD (`--load-mode dio`). Chargements relevés : 6,8 s, 14,6 s et 6,9 s, contre 10,2 s pour l’ancien réglage sur un essai. Le second a eu lieu pendant l’enregistrement OBS, comme le troisième. L’écart n’est pas expliqué.
+- Effort « Faible » par défaut pour les nouvelles conversations. Les autres restent sélectionnables.
+
+Agent de démo — fichiers :
+
+- Édition par remplacement de texte. Avec les numéros de ligne, Muse a écrasé une accolade.
+- Après chaque écriture d’une page HTML, `page-check.mjs` l’ouvre dans un Chrome ou Edge invisible sans GPU, clique sur le bouton de démarrage, presse quelques touches et ajoute les erreurs JavaScript au résultat de l’outil. Environ 2 s par écriture. Sans Chrome ni Edge, l’étape est ignorée.
+
+La vérification ne détecte pas les défauts visuels : un aperçu de pièce vide et un score rafraîchi en retard sont passés. Dernier enregistrement 1440p60 : aucune image perdue ni alerte audio signalée sur 66 s, mais caméra Elgato en « NO SIGNAL ». La charge réelle de la caméra reste à valider.

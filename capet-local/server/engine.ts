@@ -408,7 +408,7 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean, glimme
     // table stays on the SSD either way (measured: RAM grows by the pinned experts only).
     // fdinfo counts that pinned memory as GTT: the spill check reads amd-evicted-vram instead.
     // Apple Silicon (Metal): unified memory uses mmap zero-copy (~14 s cold load on M6 24 GB).
-    "--load-mode", model.loadMode ?? (isMetal || (model.moe && (offload || plan.ctx !== null) && !plan.amdLinux) ? "mmap" : "none"),
+    "--load-mode", plan.streamer && plan.variant.startsWith("cuda-") ? "dio" : model.loadMode ?? (isMetal || (model.moe && (offload || plan.ctx !== null) && !plan.amdLinux) ? "mmap" : "none"),
     // Lazy tensors (e.g. Qwen4 per_layer_token_embd Engram, separate --ple or embedded) are
     // automatically mmapped on CPU by llama.cpp b12977 without -ot; passing -ot aborts --fit.
     ...(model.ple ? ["--ple", modelPath(model.ple.localName)] : []),
