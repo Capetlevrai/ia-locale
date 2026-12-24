@@ -78,7 +78,21 @@ async function idlePlayer(browser, file) {
   return null;
 }
 
-async function inspect(browser, file) {
+/** Where a page stuck in a loop is looping: without it Muse rewrote the whole game three times. */
+async function stuckAt(cdp, file) {
+  const paused = new Promise((resolve) => cdp.once("Debugger.paused", (event) => resolve(event.callFrames)));
+  void cdp.send("Debugger.pause").catch(() => {});
+  const frames = await Promise.race([paused, wait(1500).then(() => null)]);
+  if (!frames?.length) return "";
+  const lines = readFileSync(file, "utf8").split("\\n");
+  return "\\nCode en cours d'exécution au moment du blocage (la boucle fautive est l'une de ces lignes) :" + frames.slice(0, 4).map((f) => {
+    const { lineNumber, columnNumber } = f.location;
+    const from = Math.max(0, columnNumber - 60);
+    return "\\n- ligne " + (lineNumber + 1) + (f.functionName ? ", fonction " + f.functionName : "") + " : " + (lines[lineNumber] ?? "").slice(from, from + 170).trim();
+  }).join("");
+}
+
+async function inspect(browser, file, watch) {
   const page = await (await browser.createBrowserContext()).newPage();
   await page.setViewport({ width: 1280, height: 800 });
   const errors = [];
@@ -86,6 +100,8 @@ async function inspect(browser, file) {
   // Muse guessed for two minutes. Pages are written in long lines, hence the excerpt.
   const cdp = await page.createCDPSession();
   await cdp.send("Runtime.enable");
+  await cdp.send("Debugger.enable");
+  watch.stuckAt = () => stuckAt(cdp, file).catch(() => "");
   cdp.on("Runtime.exceptionThrown", ({ exceptionDetails: d }) => {
     const at = d.stackTrace?.callFrames?.[0] ?? d;
     const message = String(d.exception?.description ?? d.text).split("\\n")[0].slice(0, 200);
@@ -155,18 +171,19 @@ export default function (pi) {
     const file = isAbsolute(named) ? named : join(ctx.cwd, named);
     if (!existsSync(file)) return;
     let browser;
+    const watch = { stuckAt: async () => "" };
     try {
       const loaded = createRequire(import.meta.url)(PUPPETEER);
       browser = await (loaded.default ?? loaded).launch({ executablePath: chrome, headless: true, args: ["--mute-audio"], timeout: 8000 });
       const r = await Promise.race([
-        Promise.all([inspect(browser, file), slowVisitor(browser, file), idlePlayer(browser, file)]).then(([main, ...play]) => {
+        Promise.all([inspect(browser, file, watch), slowVisitor(browser, file), idlePlayer(browser, file)]).then(([main, ...play]) => {
           if (!main.errors.length) main.errors.push(...play.filter(Boolean));
           return main;
         }),
         wait(8000).then(() => null),
       ]);
       const note = !r
-        ? "Vérification dans Chrome : la page ne répond pas après 8 s (boucle infinie ?). Corrige-la."
+        ? "Vérification dans Chrome : la page ne répond pas après 8 s (boucle infinie ?). Corrige-la." + (await watch.stuckAt())
         : r.errors.length
           ? "Vérification dans Chrome : ERREURS à corriger :\\n- " + r.errors.join("\\n- ")
           : "Vérification dans Chrome : aucune erreur JavaScript." +
@@ -182,7 +199,7 @@ export default function (pi) {
       // A page stuck in a loop never finishes loading: that is a finding, not a failed check.
       if (/navigation timeout/i.test(String(error))) {
         failures += 1;
-        return { content: [...event.content, { type: "text", text: "Vérification dans Chrome : la page se bloque à l'ouverture (boucle infinie, souvent un while dont la condition ne devient jamais fausse). Corrige-la." }] };
+        return { content: [...event.content, { type: "text", text: "Vérification dans Chrome : la page se bloque à l'ouverture (boucle infinie, souvent un while dont la condition ne devient jamais fausse). Corrige-la." + (await watch.stuckAt()) }] };
       }
       pi.logger?.debug?.("page check skipped", { error: String(error) });
     } finally {

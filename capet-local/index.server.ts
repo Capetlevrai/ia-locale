@@ -396,7 +396,7 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     const ctx = contextFor(p, card);
-    writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature, lowEffort: p.streamer && p.model.engine !== "ortaria" }], p.model.id, enabledMcps(values), {
+    writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature, highEffort: p.streamer && p.model.engine !== "ortaria" }], p.model.id, enabledMcps(values), {
       local: values.localCompaction,
       percent: values.compactPercent,
     }, values.streamer && values.streamerFiles);
@@ -425,13 +425,20 @@ export default function contribute(server: PluginServerContext) {
    * local agents used since the plugin started, when they are idle (a reload interrupts a
    * running turn); a busy one keeps its settings until the next change. Its conversation
    * is kept. Older Paseo versions have no reload: nothing happens there.
+   *
+   * Paseo stops an agent's process by itself after an idle hour (status "closed") and starts
+   * it again, with the current settings, when needed. Reloading a closed agent would start
+   * that process for nothing (~0.6 GB each), and reloading an archived one would unarchive it.
    */
   async function reopenIdleAgents(paseo: PaseoApi): Promise<void> {
     for (const { agentId, current } of stats.agentStats()) {
       if (current) continue;
       try {
-        const handle = paseo.agents.ref(agentId) as { reload?: () => Promise<unknown> };
-        await handle.reload?.();
+        const handle = paseo.agents.ref(agentId);
+        const agent = (await handle.refresh())?.agent;
+        if (!agent || agent.archivedAt || agent.pendingPermissions.length > 0) continue;
+        if (agent.status !== "idle" && agent.status !== "error") continue;
+        await (handle as { reload?: () => Promise<unknown> }).reload?.();
       } catch (error) {
         // Deleted or archived since: nothing to reopen.
         console.error(`[capet-local] agent ${agentId} not reopened`, error);
@@ -508,7 +515,7 @@ export default function contribute(server: PluginServerContext) {
         "--no-extensions",
         ...(values.streamer && values.streamerFiles
           ? [...(existsSync(PAGE_CHECK) ? ["--extension", PAGE_CHECK] : []), "--tools", "read,edit,write", "--no-skills", "--system-prompt",
-              "Tu es un agent de programmation local. Réponds brièvement dans la langue de la demande. Respecte les instructions du projet. Utilise read avant de modifier un fichier existant, edit pour une modification et write pour créer un fichier. Préserve les changements de l’utilisateur et ne modifie que les fichiers demandés. Vérifie le résultat. Pour un jeu ou une page : un seul fichier HTML autonome, un code simple avec une instruction par ligne, tout l’état initialisé avant l’affichage, une seule boucle requestAnimationFrame, un bouton pour démarrer, un début facile et tout visible sans défiler."]
+              "Tu es un agent de programmation local. Réponds brièvement dans la langue de la demande. Respecte les instructions du projet. Utilise read avant de modifier un fichier existant, edit pour une modification et write pour créer un fichier. Préserve les changements de l’utilisateur et ne modifie que les fichiers demandés. Vérifie le résultat. Crée les fichiers dans le dossier de travail, avec un chemin relatif. Pour un jeu ou une page : un seul fichier HTML autonome, un code simple avec une instruction par ligne, tout l’état initialisé avant l’affichage, une seule boucle requestAnimationFrame, un bouton pour démarrer, un début facile, un style moderne et coloré, et tout visible sans défiler."]
           : ["--tools", "read,bash,edit,write,grep,glob,web_search,ask"]),
         "--config",
         OMP_CONFIG,

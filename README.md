@@ -179,6 +179,23 @@ GitHub deux fois par jour au plus pour savoir si une nouvelle version existe ; r
 
 Pour reconstruire les installateurs sous Windows : `powershell -ExecutionPolicy Bypass -File .\build-setup.ps1`.
 
+## Mémoire et conversations ouvertes
+
+Chaque conversation « IA locale » active a son propre agent en arrière-plan. Même quand il ne fait
+rien, il réserve environ **0,6 Go** de mémoire (mesuré le 24 décembre 2026 sous Windows). Avec des
+dizaines de conversations lancées dans la même heure, la mémoire de Windows peut manquer et le
+modèle obtenir moins de place sur la carte graphique.
+
+- **Ce qui se fait tout seul** : Paseo arrête l'agent d'une conversation après une heure sans
+  activité et garde la conversation dans la liste. Envoie un message pour la reprendre, avec son
+  historique. Rouvrir une conversation peut aussi relancer son agent. C'est l'option
+  « Libérer les agents inactifs » des réglages de Paseo, activée par défaut : laisse-la activée.
+- **Ce que fait le plugin** : quand le modèle ou son contexte change, il recharge seulement les
+  agents encore actifs et au repos. Il ne relance pas ceux que Paseo a déjà arrêtés et ne ressort
+  pas les conversations archivées.
+- **Pour libérer la mémoire sans attendre** : archive les conversations dont tu n'as plus besoin.
+  Leur agent s'arrête aussitôt.
+
 ## Un souci ?
 
 Ouvre une [issue](https://github.com/Capetlevrai/ia-locale/issues) avec ton système, ta carte

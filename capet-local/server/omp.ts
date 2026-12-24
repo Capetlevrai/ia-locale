@@ -71,13 +71,17 @@ export interface OmpModel {
   /** Context the engine gives this model: measured once loaded, estimated before. */
   ctx: number;
   temperature: number;
-  /** Live demo: new conversations start at the lowest effort; the others stay selectable. */
-  lowEffort?: boolean;
+  /**
+   * Live demo: new conversations start at "high"; the others stay selectable. Same Tetris prompt,
+   * 5 runs each, judged by a rule-based tester: Muse 3/5 low, 3/5 medium, 5/5 high (38-75 s);
+   * Swift Qwen4 2/5 low, 4/5 high.
+   */
+  highEffort?: boolean;
 }
 
-function modelEntry({ model, ctx, temperature, lowEffort }: OmpModel, id: string = LOCAL_MODEL_ID) {
-  const defaultLevel = lowEffort && model.reasoningEfforts?.includes("low")
-    ? "low"
+function modelEntry({ model, ctx, temperature, highEffort }: OmpModel, id: string = LOCAL_MODEL_ID) {
+  const defaultLevel = highEffort && model.reasoningEfforts?.includes("high")
+    ? "high"
     : model.reasoningEfforts?.includes("medium")
     ? "medium"
     : model.reasoningEfforts?.includes("high")
