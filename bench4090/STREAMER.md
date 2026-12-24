@@ -42,7 +42,7 @@ Demande envoyée telle quelle : « fait un jeu Tetris jouable sur navigateur ».
 Profil retenu pour Muse en mode streamer :
 
 - Poids lus directement sur le SSD (`--load-mode dio`). Chargements relevés : 6,8 s, 14,6 s et 6,9 s, contre 10,2 s pour l’ancien réglage sur un essai. Le second a eu lieu pendant l’enregistrement OBS, comme le troisième. L’écart n’est pas expliqué.
-- Effort « Faible » par défaut pour les nouvelles conversations. Les autres restent sélectionnables.
+- Effort « Élevé » par défaut depuis les mesures ci-dessous (« Faible » auparavant). Les autres restent sélectionnables.
 
 Agent de démo — fichiers :
 
@@ -50,3 +50,19 @@ Agent de démo — fichiers :
 - Après chaque écriture d’une page HTML, `page-check.mjs` l’ouvre dans un Chrome ou Edge invisible sans GPU, clique sur le bouton de démarrage, presse quelques touches et ajoute les erreurs JavaScript au résultat de l’outil. Environ 2 s par écriture. Sans Chrome ni Edge, l’étape est ignorée.
 
 La vérification ne détecte pas les défauts visuels : un aperçu de pièce vide et un score rafraîchi en retard sont passés. Dernier enregistrement 1440p60 : aucune image perdue ni alerte audio signalée sur 66 s, mais caméra Elgato en « NO SIGNAL ». La charge réelle de la caméra reste à valider.
+
+## Niveau de raisonnement et faux live · 24 décembre 2026
+
+Demande : « Fais un jeu Tetris moderne. » Chaque jeu est joué par un testeur automatique (rotations, pose, lignes, fin de partie, relance).
+
+| Effort | Muse | Swift Qwen4 IQ4_XS |
+|---|---:|---:|
+| Faible | 3 / 5 (25 à 56 s) | 2 / 5 (28 à 86 s) |
+| Moyen | 3 / 5 (29 à 63 s) | non proposé |
+| Élevé | 14 / 15 (36 à 118 s) | 9 / 10 (33 à 86 s) |
+
+Moteur éteint, il est prêt en 7 à 10 s avec Muse et en 10 à 11 s avec Swift.
+
+Quand une page se bloque, la vérification Chrome indique maintenant les lignes en cours d'exécution. Avant cela, Muse a passé plus de 3 minutes à chercher une boucle infinie.
+
+Faux live final : enregistrement OBS 1440p60 HEVC, fenêtre animée à l'écran, effort élevé, changement de modèle sans recharger le plugin. Swift, casse-briques : 68 s. Muse, Tetris : 81 s, validé par le testeur. 1 image en retard au rendu et 1 à l'encodage sur environ 10 200, une alerte NVIDIA Audio Effects de 29 ms, 1,7 Gio de VRAM libre au minimum. L'écriture tombe à 90 tok/s avec Muse et 72 tok/s avec Swift, soit environ moitié moins que sans enregistrement. Non couverts : diffusion réelle en ligne, caméra (« NO SIGNAL »), voix au micro, jeu vidéo lancé en même temps.
