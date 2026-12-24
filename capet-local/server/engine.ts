@@ -155,7 +155,7 @@ export function makePlan(
 ): EnginePlan {
   const streamer = settings.streamer && IS_WINDOWS && gpuVendor === "nvidia" &&
     settings.contextMode !== "budget" &&
-    (model.id === "mistral5-nemochonk-95b-ortaria-24" || model.id === "muse-glimmer-1.5-30b-24");
+    ["mistral5-nemochonk-95b-ortaria-24", "muse-glimmer-1.5-30b-24", "swift-qwen4-35b-a3b-24"].includes(model.id);
   const dflashReady = !!model.dflash && existsSync(modelPath(model.dflash.localName));
   let speculative: EnginePlan["speculative"];
   switch (settings.speculative) {

@@ -396,7 +396,7 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     const ctx = contextFor(p, card);
-    writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature, lowEffort: p.streamer && p.speculative === "dflash" }], p.model.id, enabledMcps(values), {
+    writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature, lowEffort: p.streamer && p.model.engine !== "ortaria" }], p.model.id, enabledMcps(values), {
       local: values.localCompaction,
       percent: values.compactPercent,
     }, values.streamer && values.streamerFiles);

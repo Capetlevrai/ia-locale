@@ -365,7 +365,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
         <SettingsSection title="4. Mémoire de travail (contexte)">
           <SettingsSwitch
             label="Mode streamer"
-            hint="Muse 1.5 30B et Mistral 5 Turbo sur RTX 4090 Windows. Réserve de VRAM, priorité réduite et contexte limité à 64 K. Le budget VRAM manuel reste prioritaire. Applique le réglage avant de changer de modèle."
+            hint="Muse 1.5 30B, Swift Qwen4 et Mistral 5 Turbo sur RTX 4090 Windows. Réserve de VRAM, priorité réduite et contexte limité à 64 K. Le budget VRAM manuel reste prioritaire. Applique le réglage avant de changer de modèle."
             value={values.streamer}
             onValueChange={(streamer) => save({ streamer })}
           />
