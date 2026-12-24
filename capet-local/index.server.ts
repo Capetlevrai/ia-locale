@@ -289,6 +289,7 @@ export default function contribute(server: PluginServerContext) {
   }
 
   function enabledMcps(values: LocalSettings) {
+    if (values.streamer && values.streamerFiles) return [];
     return MCPS.filter((m) => values.mcp[m.id] ?? m.enabledByDefault);
   }
 
@@ -320,7 +321,12 @@ export default function contribute(server: PluginServerContext) {
             : "Le moteur llama.cpp n'est pas installé",
       );
     }
-    const next = { ...engine.makePlan(model, exe, variant, values, revision, card.vendor, card.vramTotalMiB), notice };
+    const streamer = values.streamer && /RTX 4090$/i.test(card.name.trim());
+    const next = {
+      ...engine.makePlan(model, exe, variant, { ...values, streamer }, revision, card.vendor, card.vramTotalMiB),
+      streamerFiles: values.streamer && values.streamerFiles,
+      notice,
+    };
     if (next.budgetMiB !== null) {
       const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
       if (next.budgetMiB < min) {
@@ -488,6 +494,7 @@ export default function contribute(server: PluginServerContext) {
 
   /** The "IA locale" entry of Paseo's agents.providers (also written by install.ps1). */
   async function providerEntry(): Promise<Record<string, unknown>> {
+    const { values } = await readSettings();
     const ompInfo = await omp();
     if (!ompInfo.command) throw new Error("Oh My Pi (omp) n'est pas installé");
     return {
@@ -498,8 +505,10 @@ export default function contribute(server: PluginServerContext) {
         ...ompInfo.command,
         "--no-lsp",
         "--no-extensions",
-        "--tools",
-        "read,bash,edit,write,grep,glob,web_search,ask",
+        ...(values.streamer && values.streamerFiles
+          ? ["--tools", "read,edit,write", "--no-skills", "--system-prompt",
+              "Tu es un agent de programmation local. Réponds brièvement dans la langue de la demande. Respecte les instructions du projet. Utilise read avant de modifier un fichier existant, edit pour une modification et write pour créer un fichier. Préserve les changements de l’utilisateur et ne modifie que les fichiers demandés. Vérifie le résultat."]
+          : ["--tools", "read,bash,edit,write,grep,glob,web_search,ask"]),
         "--config",
         OMP_CONFIG,
       ],
@@ -618,6 +627,7 @@ export default function contribute(server: PluginServerContext) {
       }));
     },
     ensureEngine,
+    streamerFiles: () => !!engine.currentPlan()?.streamerFiles,
     loadedModel: () => (engine.isReady() ? (engine.currentPlan()?.model.id ?? null) : null),
     onActivity: () => (lastActivity = Date.now()),
     admin,
@@ -661,7 +671,8 @@ export default function contribute(server: PluginServerContext) {
     // Whatever model the composer remembered (an id from an older version): the one entry.
     request.config.model = `${PROVIDER_ID}/${LOCAL_MODEL_ID}`;
     const { values } = await readSettings();
-    if (!values.paseoTools && request.config.mcpServers) {
+    if (values.streamer && values.streamerFiles) request.config.mcpServers = {};
+    else if (!values.paseoTools && request.config.mcpServers) {
       const { paseo: _dropped, ...rest } = request.config.mcpServers;
       request.config.mcpServers = rest;
     }
@@ -927,6 +938,9 @@ export default function contribute(server: PluginServerContext) {
     let next: engine.EnginePlan;
     try {
       next = await plan();
+      if ((next.streamer || engine.currentPlan()?.streamer) && callsInFlight() > 0) {
+        return { ok: false, message: "Réponse en cours. Attends sa fin avant de changer de modèle." };
+      }
       await gpu();
       // OMP must find its config the moment Paseo probes the new provider;
       // the real context size replaces this estimate once the model is loaded.
@@ -935,6 +949,9 @@ export default function contribute(server: PluginServerContext) {
       assertActive();
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    if ((next.streamer || engine.currentPlan()?.streamer) && callsInFlight() > 0) {
+      return { ok: false, message: "Réponse en cours. Attends sa fin avant de changer de modèle." };
     }
     // Loading takes from seconds to minutes: answer now, the UI polls status.
     lastActivity = Date.now();

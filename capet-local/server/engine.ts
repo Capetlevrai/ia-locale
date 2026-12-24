@@ -2,7 +2,7 @@ import { execCommand, spawnProcess, terminateProcess } from "@getpaseo/plugin/se
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createWriteStream, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { constants as osConstants, cpus, setPriority } from "node:os";
+import { constants as osConstants, cpus, freemem, setPriority } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { EngineStatus, GpuInfo, GpuVendor } from "../shared/rpc";
 import type { LocalSettings } from "../shared/settings";
@@ -13,6 +13,8 @@ import { ensureChatTemplate } from "./templates";
 
 export interface EnginePlan {
   model: CatalogModel;
+  streamer?: boolean;
+  streamerFiles?: boolean;
   exe: string;
   variant: RuntimeVariant;
   speculative: "none" | "mtp" | "dflash";
@@ -36,6 +38,9 @@ const LOG_LINES = 40;
 
 let child: ChildProcess | null = null;
 let current: EnginePlan | null = null;
+// OBS can move the projector to the CPU while loading. Compare subsequent
+// requests with the original plan, not its runtime-adjusted copy.
+let requestedKey: string | null = null;
 let starting: Promise<void> | null = null;
 /** The plan `starting` is loading. */
 let startingPlan: EnginePlan | null = null;
@@ -148,6 +153,9 @@ export function makePlan(
   gpuVendor: GpuVendor,
   vramTotalMiB: number | null = null,
 ): EnginePlan {
+  const streamer = settings.streamer && IS_WINDOWS && gpuVendor === "nvidia" &&
+    settings.contextMode !== "budget" &&
+    (model.id === "mistral5-nemochonk-95b-ortaria-24" || model.id === "muse-glimmer-1.5-30b-24");
   const dflashReady = !!model.dflash && existsSync(modelPath(model.dflash.localName));
   let speculative: EnginePlan["speculative"];
   switch (settings.speculative) {
@@ -188,10 +196,12 @@ export function makePlan(
     speculative,
     vision,
     visionOnCpu: vision && (settings.visionOnCpu || !!model.forceVisionOnCpu || autoVisionOnCpu(model, gpuVendor, variant, vramTotalMiB)),
-    ctx: settings.contextMode === "manual" ? settings.contextTokens : null,
+    streamer,
+    ctx: streamer ? Math.min(settings.contextMode === "manual" ? settings.contextTokens : 65536, 65536)
+      : settings.contextMode === "manual" ? settings.contextTokens : null,
     budgetMiB: settings.contextMode === "budget" && settings.vramBudgetGb > 0 ? Math.round(settings.vramBudgetGb * 1024) : null,
     revision,
-    temperature: settings.temperature ?? model.sampling.temp,
+    temperature: settings.temperature ?? (streamer && speculative === "dflash" ? 0.6 : model.sampling.temp),
     amdLinux: isAmdLinuxVulkan(gpuVendor, variant),
   };
 }
@@ -385,7 +395,7 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean, glimme
     "-np", "1",
     // Bench 2026-10-17 (Swift IQ4_XS, 34K prompt): ub 512 reads context 20% faster
     // than ub 128 for ~7K less context; ub 1024 adds nothing.
-    "-b", "2048", "-ub", glimmer ? "2048" : "512",
+    "-b", "2048", "-ub", plan.streamer ? "128" : glimmer ? "2048" : "512",
     // RAM: a model fully on the GPU keeps no mapped copy in RAM (14 GB -> 1 GB). MoE experts
     // left on the CPU are read from the mapped file instead: copied, they counted ~10 GB
     // against Windows' commit limit on a 10 GB card (laptop engine crashed at 2.6 GB free).
@@ -638,6 +648,37 @@ const STREAMING_ORTARIA_MARGIN_MIB = 1536;
 /** Cap auto context to 64K while OBS/Streamlabs is active so --fit never eats all VRAM (e.g. 373K on Muse 1.5). */
 const STREAMING_MAX_AUTO_CTX = 65536;
 
+// Windows CPU priority does not change the WDDM scheduling class.
+// Target the engine only. A driver without this API must still be able to start.
+async function lowerGpuPriority(pid: number): Promise<boolean> {
+  if (!IS_WINDOWS || !Number.isSafeInteger(pid) || pid <= 0) return false;
+  const script = String.raw`$engineId = ${pid}
+$ErrorActionPreference = 'Stop'
+$engine = Get-Process -Id $engineId
+if ($engine.ProcessName -notin 'llama-server','ds4-server') {throw 'Unexpected process'}
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class GpuSchedule {
+ [DllImport("gdi32.dll")] public static extern int D3DKMTSetProcessSchedulingPriorityClass(IntPtr h,int priority);
+ [DllImport("gdi32.dll")] public static extern int D3DKMTGetProcessSchedulingPriorityClass(IntPtr h,out int priority);
+}
+"@
+[int]$priority=0
+$handle=$engine.Handle
+if ([GpuSchedule]::D3DKMTGetProcessSchedulingPriorityClass($handle,[ref]$priority) -ne 0) {throw 'Query failed'}
+if ($priority -gt 1 -and [GpuSchedule]::D3DKMTSetProcessSchedulingPriorityClass($handle,1) -ne 0) {throw 'Set failed'}
+if ([GpuSchedule]::D3DKMTGetProcessSchedulingPriorityClass($handle,[ref]$priority) -ne 0 -or $priority -gt 1) {throw 'Verification failed'}
+Write-Output $priority
+`;
+  try {
+    const { stdout } = await execCommand("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 8000 });
+    return /^[01]$/.test(stdout.trim());
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Start llama-server once and wait for it to be ready, on the card `pin` selects.
  * `calibrationKey` is dropped if it later dies for lack of memory.
@@ -662,11 +703,28 @@ async function launch(
     ...pin.env, LLAMA_P11_L1: "1", LLAMA_P11_L2: "2", LLAMA_P11_L3: "0",
     LLAMA_P11_L5: "1", LLAMA_P11_FAST_TOPP: "1", LLAMA_P12_R: "0",
   } : pin.env;
+  if (plan.streamer) {
+    if (ortaria && spawnEnv) {
+      spawnEnv.DS4_M5_VISION_NO_WARMUP = "1";
+      spawnEnv.DS4_CUDA_MODEL_COPY_CHUNK_MB = "8";
+      // The RAM tier needs ~25 GiB with 5000 experts. Preserve room for OBS.
+      if (freemem() < 28 * 1024 ** 3) {
+        spawnEnv.DS4_M5_RAM_TIER = "0";
+        status.notice = "Mode streamer : experts à la demande sur SSD pour préserver la RAM. Première réponse plus lente.";
+      }
+    }
+    if (!ortaria && plan.variant.startsWith("cuda-")) {
+      args.push("--no-warmup");
+      // Avoid the transient NVIDIA Audio Effects bypass observed on first
+      // generation with CUDA graph capture. Scope this to the child process.
+      if (spawnEnv) spawnEnv.GGML_CUDA_DISABLE_GRAPHS = "1";
+    }
+  }
   const logName = ortaria ? "ds4-server.log" : "llama-server.log";
   const log = createWriteStream(join(paths.logs, logName), { flags: "w" });
   // The key stays out of the log, which users send along with their questions.
   log.write(`"${exe}" ${args.join(" ")}\n`);
-  const pinned = Object.entries(spawnEnv ?? {}).filter(([name]) => /^(GGML_VK_|CUDA_VISIBLE_DEVICES$|CUDA_DEVICE_ORDER$|HIP_VISIBLE_DEVICES$|DS4_)/.test(name));
+  const pinned = Object.entries(spawnEnv ?? {}).filter(([name]) => /^(GGML_VK_|GGML_CUDA_DISABLE_GRAPHS$|CUDA_VISIBLE_DEVICES$|CUDA_DEVICE_ORDER$|HIP_VISIBLE_DEVICES$|DS4_)/.test(name));
   log.write(`${pinned.map(([name, value]) => `${name}=${value}`).join(" ")}\n\n`);
   sharedAfterLoadMiB = null;
   const proc = spawnProcess(exe, ortaria ? args : [...args, "--api-key", ENGINE_KEY], {
@@ -713,6 +771,13 @@ async function launch(
   });
 
   try {
+    if (plan.streamer && proc.pid) {
+      const lowered = await lowerGpuPriority(proc.pid);
+      if (child === proc && !superseded()) {
+        log.write(lowered ? "WDDM priority below normal or idle\n" : "WDDM priority unavailable\n");
+        if (!lowered) status.notice = "Mode streamer : priorité GPU indisponible. Priorité CPU réduite demandée.";
+      }
+    }
     await waitHealthy(proc, 15 * 60_000, ortaria);
     status.ctx = (await readContext(ortaria)) ?? plan.ctx ?? (ortaria ? (plan.model.ortaria?.ctx ?? 32768) : null);
     const freeAfter = (await detectGpu())?.vramFreeMiB ?? null;
@@ -754,7 +819,7 @@ async function launch(
 /** What makes two plans the same engine launch. */
 function planKey(plan: EnginePlan): string {
   const { model, exe, variant, speculative, vision, visionOnCpu, ctx, budgetMiB, revision, temperature } = plan;
-  return JSON.stringify([model.id, exe, variant, speculative, vision, visionOnCpu, ctx, budgetMiB, revision, temperature]);
+  return JSON.stringify([model.id, exe, variant, speculative, vision, visionOnCpu, ctx, budgetMiB, revision, temperature, plan.streamer, plan.streamerFiles]);
 }
 
 /**
@@ -763,6 +828,10 @@ function planKey(plan: EnginePlan): string {
  * and loads the new one: the latest choice wins, never silently the older one.
  */
 export function start(plan: EnginePlan): Promise<void> {
+  // Reapplying an unchanged streamer profile must not evict the model or its KV cache.
+  if (plan.streamer && isReady() && requestedKey === planKey(plan)) {
+    return Promise.resolve();
+  }
   if (starting && startingPlan && planKey(startingPlan) === planKey(plan)) return starting;
   const previous = starting;
   const mine = ++generation;
@@ -789,6 +858,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     await stop();
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
+    requestedKey = planKey(plan);
     current = plan;
     Object.assign(status, {
       state: "starting",
@@ -804,11 +874,17 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
       appliedRevision: plan.revision,
     } satisfies RuntimeStatus);
 
-    // Let the driver release the previous engine's memory before measuring.
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    // No previous engine in this plugin on the first launch. Keep the driver
+    // grace period on every swap, restart or superseded load.
+    if (!plan.streamer || isOrtaria(plan.model) || mine !== 1) await new Promise((resolve) => setTimeout(resolve, 1500));
     const gpuInfo = await detectGpu();
-    const streamingApp = await detectStreamingApp();
+    const streamingApp = (await detectStreamingApp()) ?? (plan.streamer ? "Mode streamer" : null);
     const freeBefore = gpuInfo?.vramFreeMiB ?? null;
+    if (plan.streamer && (freeBefore === null || freeBefore < 20480)) {
+      status.state = "error";
+      status.error = "Mode streamer : moins de 20 Gio de VRAM disponibles ou mesure impossible. Chargement annulé pour protéger OBS.";
+      throw new Error(status.error);
+    }
     // What the engine may put in VRAM: the budget, or nearly all free VRAM in auto mode.
     // When OBS/Streamlabs is open, reserve 2.5 GiB extra headroom so NVENC and browser sources never stutter.
     const amdTight = plan.amdLinux && plan.speculative === "none";
@@ -873,6 +949,12 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
       plan.budgetMiB === null && !vmCapped && freeBefore !== null && freeBefore >= 23200 &&
       plan.speculative === "mtp";
     if (fastPrefill) ortariaExperts = Math.min(6000, plan.model.ortaria?.cacheExperts ?? 6000);
+    if (plan.streamer && isOrtaria(plan.model)) {
+      ortariaExperts = Math.min(5000, ortariaExperts);
+      // Large batches caused repeated NVIDIA Audio Effects bypasses on ZOWIE.
+      fastPrefill = false;
+      status.notice = "Mode streamer : priorité réduite, " + ortariaExperts + " experts en VRAM.";
+    }
     const pin = await pinTo(plan, gpuInfo);
 
     // One automatic retry with less VRAM if the engine dies for lack of memory.

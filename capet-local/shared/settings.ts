@@ -15,6 +15,8 @@ export type Backend = z.infer<typeof BackendSchema>;
 export const LocalSettingsSchema = z.object({
   /** Catalog model the engine serves. Null until the user picks one. */
   modelId: z.string().nullable().default(null),
+  streamer: z.boolean().default(false),
+  streamerFiles: z.boolean().default(false),
   /** Not shown in the UI. */
   backend: BackendSchema.default("auto"),
   speculative: SpeculativeSchema.default("auto"),

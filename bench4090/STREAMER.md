@@ -1,0 +1,30 @@
+# Démonstration sur OBS Enhanced et Paseo
+
+Dans IA locale, section « Mémoire de travail », activer **Mode streamer**, sélectionner Muse Glimmer 1.5 30B 24 Go ou Mistral 5 Turbo Ortaria, puis appliquer. Ouvrir une conversation. Attendre la fin de la réponse avant de sélectionner l’autre modèle et d’appliquer. Une seule instance du moteur occupe la carte à la fois. Un changement implique de relire les poids et les instructions de la conversation.
+
+Le mode cible Windows et la RTX 4090. Il conserve les contextes manuels plus petits et limite le contexte à 65 536 tokens. Le mode Budget VRAM garde son fonctionnement habituel et désactive le profil matériel. Les autres modèles gardent leurs réglages.
+
+- Le moteur demande une priorité CPU et GPU réduite. La vérification de la classe WDDM est inscrite dans le journal du moteur. OBS reste inchangé.
+- Après arrêt du moteur précédent, une lecture indisponible ou inférieure à 20 Gio de VRAM libre bloque le chargement. Cette mesure ponctuelle ne garantit aucune réserve pendant toute la session.
+- Muse conserve DFlash-2 en mode automatique si le brouillon est installé. Température par défaut de 0,6 avec DFlash, micro-lots de 128 et démarrage CUDA sans échauffement.
+- Mistral conserve MTP en automatique, limite le cache à 5 000 experts, utilise des lots de 512 et reporte la préparation de la vision. Sous 28 Gio de RAM disponible, les experts sont lus à la demande sur SSD. Un long prompt peut alors être très lent.
+
+**Agent de démo — fichiers** est un choix séparé pour IA locale. Après application, ouvrir une nouvelle conversation. Le profil conserve les outils de lecture, édition et création de fichiers avec leurs schémas d’origine. Le terminal, la recherche web, les compétences et les MCP sont écartés pour réduire le prompt. Les messages et l’historique sont conservés. Ce profil ne constitue pas un bac à sable. Travailler dans un dossier dédié à la démo.
+
+Pour retrouver tous les outils, décocher Agent de démo, appliquer et ouvrir une nouvelle conversation. Pour revenir au fonctionnement habituel, désactiver Mode streamer, appliquer et ouvrir une nouvelle conversation. Ces deux options sont désactivées par défaut. Aucun changement de collection, de filtre audio ou de profil OBS n’est requis.
+
+## Muse avec DFlash-2 · vérification du 24 décembre 2026
+
+Sur cette RTX 4090, l’agent de fichiers a créé stats.ts puis modifié la fonction loss dans le même fil Paseo. Cinq cas ont été vérifiés avec Bun par version. Le contexte était de 65 536 tokens, la vision sur CPU, la température de 0,6 et l’effort faible. OBS Enhanced était ouvert sur ZOWIE, aperçu désactivé. La vérification caméra a montré « NO SIGNAL » avant les essais. Aucun encodage n’était actif pendant ces mesures. Ces chiffres ne valident donc pas un live.
+
+| Moteur et option | Création depuis l’arrêt | Modification | Alertes NVIDIA Audio Effects |
+|---|---:|---:|---:|
+| llama.cpp b13494 initial | 17,08 s | 1,51 s | 1 |
+| Même moteur avec mmap | 22,18 s | 1,49 s | 1 |
+| Même moteur avec lot de 256 | 13,29 s | 1,56 s | 1 |
+| Ortaria Glimmer | 12,38 s | 1,47 s | 1 |
+| Ortaria sans graphes CUDA | 18,98 s | 1,70 s | 0 |
+| llama.cpp sans graphes CUDA, première passe | 13,64 s | 1,50 s | 0 |
+| llama.cpp sans graphes CUDA, seconde passe | 14,89 s | 1,24 s | 0 |
+
+Le profil retenu conserve llama.cpp et désactive les graphes CUDA uniquement dans le processus Muse en mode streamer. Le démarrage du premier moteur Muse évite une attente fixe de 1,5 s. Les changements de modèle la conservent. Le cache disque de Windows n’a pas été purgé. Les écarts de temps peuvent donc varier. Une réapplication identique du profil via la passerelle locale a conservé le PID et pris 0,05 s. Changer de modèle implique toujours un chargement complet.
