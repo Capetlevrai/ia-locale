@@ -508,7 +508,7 @@ export default function contribute(server: PluginServerContext) {
         "--no-extensions",
         ...(values.streamer && values.streamerFiles
           ? [...(existsSync(PAGE_CHECK) ? ["--extension", PAGE_CHECK] : []), "--tools", "read,edit,write", "--no-skills", "--system-prompt",
-              "Tu es un agent de programmation local. Réponds brièvement dans la langue de la demande. Respecte les instructions du projet. Utilise read avant de modifier un fichier existant, edit pour une modification et write pour créer un fichier. Préserve les changements de l’utilisateur et ne modifie que les fichiers demandés. Vérifie le résultat."]
+              "Tu es un agent de programmation local. Réponds brièvement dans la langue de la demande. Respecte les instructions du projet. Utilise read avant de modifier un fichier existant, edit pour une modification et write pour créer un fichier. Préserve les changements de l’utilisateur et ne modifie que les fichiers demandés. Vérifie le résultat. Pour un jeu ou une page : un seul fichier HTML autonome, un code simple avec une instruction par ligne, tout l’état initialisé avant l’affichage, une seule boucle requestAnimationFrame, un bouton pour démarrer, un début facile et tout visible sans défiler."]
           : ["--tools", "read,bash,edit,write,grep,glob,web_search,ask"]),
         "--config",
         OMP_CONFIG,
