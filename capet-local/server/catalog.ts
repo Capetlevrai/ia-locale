@@ -259,6 +259,11 @@ export interface CatalogModel {
   /** OMP model "compat" block for this family. */
   ompCompat: Record<string, unknown>;
   reasoningEfforts: string[] | null;
+  /**
+   * Start conversations at "high" and warn below it. Same Tetris prompt, judged by a rule-based
+   * tester: Muse 3/5 low, 3/5 medium, 14/15 high; Swift Qwen4 2/5 low, 9/10 high.
+   */
+  adviseHighEffort?: boolean;
 }
 
 export interface CatalogMcp {
@@ -392,6 +397,17 @@ const QWEN4_MMPROJ: HfFile = {
   localName: "Qwen4-35B-A3B-mmproj-BF16.gguf",
 };
 
+/** Swift Qwen4 (UkisAI): fine-tune of Qwen4 35B-A3B that thinks less, Unsloth-based quants. */
+const SWIFT_QWEN4_REVISION = "13978aa0c053a7fc10fd10b8e68daf6bb4627f10";
+const SWIFT_QWEN4_ENGRAM: HfFile = {
+  repo: "ukisai/Swift-Qwen4-35B-A3B-GGUF",
+  file: "engram/Swift-Qwen4-35B-A3B-engram-IQ4_NL.gguf_file",
+  revision: SWIFT_QWEN4_REVISION,
+  size: 11520258240,
+  sha256: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+  localName: "Swift-Qwen4-35B-A3B-engram-IQ4_NL.gguf_file",
+};
+
 /** Shared UD-IQ3_XXS weights used by both the 12-16 GB and 10 GB Qwen4 profiles. */
 const QWEN4_IQ3_MAIN: HfFile = {
   repo: "unsloth/Qwen4-35B-A3B-GGUF",
@@ -503,6 +519,7 @@ export const MODELS: CatalogModel[] = [
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    adviseHighEffort: true,
   },
   {
     id: "muse-glimmer-1.5-30b-16",
@@ -534,6 +551,34 @@ export const MODELS: CatalogModel[] = [
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    adviseHighEffort: true,
+  },
+  {
+    id: "swift-qwen4-35b-a3b-24",
+    label: "Swift Qwen4 35B-A3B — 24 Go",
+    technical: "UkisAI · Swift Qwen4 35B-A3B (MoE + Engram SSD) · IQ4_XS",
+    description: "Qwen4 affiné par UkisAI pour réfléchir moins longtemps, avec vision et MTP. La table Engram (10,7 Go) reste sur le SSD sans prendre de VRAM.",
+    main: {
+      repo: "ukisai/Swift-Qwen4-35B-A3B-GGUF",
+      file: "IQ4_XS/Swift-Qwen4-35B-A3B-IQ4_XS-00001-of-00002.gguf",
+      revision: SWIFT_QWEN4_REVISION,
+      size: 20516282336,
+      sha256: "5789d454f5edafd01ad383212d223d30ed7c6859c1525f98f8c251adb45bb2b3",
+      localName: "Swift-Qwen4-35B-A3B-IQ4_XS-00001-of-00002.gguf",
+    },
+    ple: SWIFT_QWEN4_ENGRAM,
+    // UkisAI left the vision tower unchanged: same projector as Qwen4.
+    mmproj: QWEN4_MMPROJ,
+    mtp: true,
+    mtpDraftMax: 2,
+    moe: true,
+    recommendedVramGb: 23,
+    minVramGb: 18,
+    kvKiBPerToken: 15,
+    sampling: QWEN_SAMPLING,
+    ompCompat: QWEN_COMPAT,
+    reasoningEfforts: ["low", "high", "xhigh"],
+    adviseHighEffort: true,
   },
   {
     id: "qwen4-35b-a3b-24",
@@ -785,6 +830,7 @@ export const MODELS: CatalogModel[] = [
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    adviseHighEffort: true,
   },
   {
     id: "muse-glimmer-1.5-30b-uncensored-16",
@@ -814,6 +860,7 @@ export const MODELS: CatalogModel[] = [
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    adviseHighEffort: true,
   },
   {
     id: "qwen4-35b-a3b-uncensored-16-24",

@@ -2,6 +2,7 @@ import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   applyRpc,
   cancelDownloadRpc,
@@ -23,6 +24,7 @@ import * as engine from "./server/engine";
 import { callsInFlight, gatewayError, recentCalls, startGateway, stopGateway } from "./server/gateway";
 import * as stats from "./server/stats";
 import { detectGpu, findOmp, hasNpx, ompVersion, rocmCard } from "./server/hardware";
+import { PAGE_CHECK } from "./server/page-check";
 import { LOCAL_MODEL_ID, OMP_CLOUD_KEYS, OMP_CONFIG, writeOmpConfig } from "./server/omp";
 import { GATEWAY_PORT, paths, PROVIDER_ID } from "./server/paths";
 import { findServerExe, installOrtariaRuntime, installRuntime, ortariaRuntimeDownload, runtimeDownload, runtimeLabel } from "./server/runtime";
@@ -53,7 +55,7 @@ export default function contribute(server: PluginServerContext) {
     if (!providerRegistered) {
       providerRegistered = true;
       // Paseo probes the provider right away: OMP's config must exist first.
-      void (existsSync(OMP_CONFIG) ? Promise.resolve() : plan().then(syncAgentConfig).catch(() => {}))
+      void plan().then(syncAgentConfig).catch(() => {})
         .then(() => registerProvider(paseo))
         .then(() => refreshProvider(paseo))
         .catch(() => {
@@ -289,6 +291,7 @@ export default function contribute(server: PluginServerContext) {
   }
 
   function enabledMcps(values: LocalSettings) {
+    if (values.streamer && values.streamerFiles) return [];
     return MCPS.filter((m) => values.mcp[m.id] ?? m.enabledByDefault);
   }
 
@@ -320,7 +323,12 @@ export default function contribute(server: PluginServerContext) {
             : "Le moteur llama.cpp n'est pas installé",
       );
     }
-    const next = { ...engine.makePlan(model, exe, variant, values, revision, card.vendor, card.vramTotalMiB), notice };
+    const streamer = values.streamer && /RTX 4090$/i.test(card.name.trim());
+    const next = {
+      ...engine.makePlan(model, exe, variant, { ...values, streamer }, revision, card.vendor, card.vramTotalMiB),
+      streamerFiles: values.streamer && values.streamerFiles,
+      notice,
+    };
     if (next.budgetMiB !== null) {
       const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
       if (next.budgetMiB < min) {
@@ -392,13 +400,14 @@ export default function contribute(server: PluginServerContext) {
     writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature }], p.model.id, enabledMcps(values), {
       local: values.localCompaction,
       percent: values.compactPercent,
-    });
+    }, values.streamer && values.streamerFiles);
     // Paseo caches the provider's model list: re-probe when the model or its context
     // changes, so every agent's model picker shows the name of the model that answers.
     const exposed = `${p.model.id}|${ctx}`;
     if (exposed !== advertised) {
       advertised = exposed;
-      if (paseoClient) await refreshProvider(paseoClient);
+      // Not awaited: the model must not wait for the pickers.
+      if (paseoClient) void refreshProvider(paseoClient);
       else refreshPending = true;
     }
     // Loaded, so the context is the real one: open agents must take it.
@@ -418,13 +427,20 @@ export default function contribute(server: PluginServerContext) {
    * local agents used since the plugin started, when they are idle (a reload interrupts a
    * running turn); a busy one keeps its settings until the next change. Its conversation
    * is kept. Older Paseo versions have no reload: nothing happens there.
+   *
+   * Paseo stops an agent's process by itself after an idle hour (status "closed") and starts
+   * it again, with the current settings, when needed. Reloading a closed agent would start
+   * that process for nothing (~0.6 GB each), and reloading an archived one would unarchive it.
    */
   async function reopenIdleAgents(paseo: PaseoApi): Promise<void> {
     for (const { agentId, current } of stats.agentStats()) {
       if (current) continue;
       try {
-        const handle = paseo.agents.ref(agentId) as { reload?: () => Promise<unknown> };
-        await handle.reload?.();
+        const handle = paseo.agents.ref(agentId);
+        const agent = (await handle.refresh())?.agent;
+        if (!agent || agent.archivedAt || agent.pendingPermissions.length > 0) continue;
+        if (agent.status !== "idle" && agent.status !== "error") continue;
+        await (handle as { reload?: () => Promise<unknown> }).reload?.();
       } catch (error) {
         // Deleted or archived since: nothing to reopen.
         console.error(`[capet-local] agent ${agentId} not reopened`, error);
@@ -488,6 +504,7 @@ export default function contribute(server: PluginServerContext) {
 
   /** The "IA locale" entry of Paseo's agents.providers (also written by install.ps1). */
   async function providerEntry(): Promise<Record<string, unknown>> {
+    const { values } = await readSettings();
     const ompInfo = await omp();
     if (!ompInfo.command) throw new Error("Oh My Pi (omp) n'est pas installé");
     return {
@@ -498,8 +515,10 @@ export default function contribute(server: PluginServerContext) {
         ...ompInfo.command,
         "--no-lsp",
         "--no-extensions",
-        "--tools",
-        "read,bash,edit,write,grep,glob,web_search,ask",
+        ...(values.streamer && values.streamerFiles
+          ? [...(existsSync(PAGE_CHECK) ? ["--extension", PAGE_CHECK] : []), "--tools", "read,edit,write", "--no-skills", "--system-prompt",
+              "Tu es un agent de programmation local. Réponds brièvement dans la langue de la demande. Respecte les instructions du projet. Utilise read avant de modifier un fichier existant, edit pour une modification et write pour créer un fichier. Préserve les changements de l’utilisateur et ne modifie que les fichiers demandés. Vérifie le résultat. Crée les fichiers dans le dossier de travail, avec un chemin relatif. Pour un jeu ou une page : un seul fichier HTML autonome, un code simple avec une instruction par ligne, tout l’état initialisé avant l’affichage, une seule boucle requestAnimationFrame, un bouton pour démarrer, un début facile, un style moderne et coloré, et tout visible sans défiler."]
+          : ["--tools", "read,bash,edit,write,grep,glob,web_search,ask"]),
         "--config",
         OMP_CONFIG,
       ],
@@ -514,7 +533,13 @@ export default function contribute(server: PluginServerContext) {
   }
 
   async function registerProvider(paseo: PaseoApi): Promise<void> {
-    await paseo.config.patch({ providers: { [PROVIDER_ID]: await providerEntry() } });
+    const entry = await providerEntry();
+    // A patch makes Paseo probe every agent in every folder and answers only then: over a
+    // minute with a dozen projects, during which the chosen model did not load.
+    const { config } = await paseo.config.get();
+    const saved = (config.providers as Record<string, Record<string, unknown>> | undefined)?.[PROVIDER_ID];
+    if (saved && Object.entries(entry).every(([key, value]) => isDeepStrictEqual(saved[key], value))) return;
+    await paseo.config.patch({ providers: { [PROVIDER_ID]: entry } });
   }
 
   /**
@@ -618,6 +643,7 @@ export default function contribute(server: PluginServerContext) {
       }));
     },
     ensureEngine,
+    streamerFiles: () => !!engine.currentPlan()?.streamerFiles,
     loadedModel: () => (engine.isReady() ? (engine.currentPlan()?.model.id ?? null) : null),
     onActivity: () => (lastActivity = Date.now()),
     admin,
@@ -661,7 +687,8 @@ export default function contribute(server: PluginServerContext) {
     // Whatever model the composer remembered (an id from an older version): the one entry.
     request.config.model = `${PROVIDER_ID}/${LOCAL_MODEL_ID}`;
     const { values } = await readSettings();
-    if (!values.paseoTools && request.config.mcpServers) {
+    if (values.streamer && values.streamerFiles) request.config.mcpServers = {};
+    else if (!values.paseoTools && request.config.mcpServers) {
       const { paseo: _dropped, ...rest } = request.config.mcpServers;
       request.config.mcpServers = rest;
     }
@@ -692,9 +719,48 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
+  /**
+   * Thinking level of the conversations in use, for the composer's advice: read from Paseo, so
+   * the pill follows the selector without waiting for the next message. Only an advice: any
+   * failure leaves it out.
+   */
+  const efforts = new Map<string, string>();
+  let chosenModel: CatalogModel | null = null;
+  let effortsAt = 0;
+  async function refreshEfforts(paseo: PaseoApi): Promise<void> {
+    if (Date.now() - effortsAt < 2_000) return;
+    effortsAt = Date.now();
+    try {
+      chosenModel = findModel((await readSettings()).values.modelId) ?? null;
+      const recent = stats
+        .agentStats()
+        .map(({ agentId, current, last }) => ({ agentId, at: (current ?? last)?.startedAt ?? 0 }))
+        .filter(({ at }) => Date.now() - at < 60 * 60_000)
+        .sort((a, b) => b.at - a.at)
+        .slice(0, 5);
+      await Promise.all(
+        recent.map(async ({ agentId }) => {
+          const agent = (await paseo.agents.ref(agentId).refresh().catch(() => null))?.agent;
+          const effort = agent?.effectiveThinkingOptionId ?? agent?.thinkingOptionId;
+          if (effort) efforts.set(agentId, effort);
+          else efforts.delete(agentId);
+        }),
+      );
+    } catch {
+      // Settings unreadable or Paseo busy: try again on a later poll.
+    }
+  }
+
   server.handle(statsRpc, (_input, { paseo }) => {
     rememberClient(paseo);
-    return { agents: stats.agentStats() };
+    void refreshEfforts(paseo);
+    const advised = (engine.currentPlan()?.model ?? chosenModel)?.adviseHighEffort === true;
+    return {
+      agents: stats.agentStats().map((entry) => {
+        const effort = efforts.get(entry.agentId) ?? "";
+        return { ...entry, weakEffort: advised && ["off", "minimal", "low", "medium"].includes(effort) ? effort : null };
+      }),
+    };
   });
 
   async function buildStatus(): Promise<Status> {
@@ -927,6 +993,9 @@ export default function contribute(server: PluginServerContext) {
     let next: engine.EnginePlan;
     try {
       next = await plan();
+      if ((next.streamer || engine.currentPlan()?.streamer) && callsInFlight() > 0) {
+        return { ok: false, message: "Réponse en cours. Attends sa fin avant de changer de modèle." };
+      }
       await gpu();
       // OMP must find its config the moment Paseo probes the new provider;
       // the real context size replaces this estimate once the model is loaded.
@@ -935,6 +1004,9 @@ export default function contribute(server: PluginServerContext) {
       assertActive();
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    if ((next.streamer || engine.currentPlan()?.streamer) && callsInFlight() > 0) {
+      return { ok: false, message: "Réponse en cours. Attends sa fin avant de changer de modèle." };
     }
     // Loading takes from seconds to minutes: answer now, the UI polls status.
     lastActivity = Date.now();

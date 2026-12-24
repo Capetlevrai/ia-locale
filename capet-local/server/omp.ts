@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MODELS, type CatalogMcp, type CatalogModel } from "./catalog";
+import { PAGE_CHECK, pageCheckScript } from "./page-check";
 import { GATEWAY_PORT, paths, PROVIDER_ID } from "./paths";
 
 export const OMP_CONFIG = join(paths.omp, "config.yml");
@@ -73,7 +74,9 @@ export interface OmpModel {
 }
 
 function modelEntry({ model, ctx, temperature }: OmpModel, id: string = LOCAL_MODEL_ID) {
-  const defaultLevel = model.reasoningEfforts?.includes("medium")
+  const defaultLevel = model.adviseHighEffort && model.reasoningEfforts?.includes("high")
+    ? "high"
+    : model.reasoningEfforts?.includes("medium")
     ? "medium"
     : model.reasoningEfforts?.includes("high")
       ? "high"
@@ -124,6 +127,7 @@ export function writeOmpConfig(
   defaultId: string,
   mcps: CatalogMcp[],
   compaction: { local: boolean; percent: number },
+  demoFiles = false,
 ): void {
   // The default first: lists and fallbacks start with it.
   const ordered = [...entries].sort((a, b) => Number(b.model.id === defaultId) - Number(a.model.id === defaultId));
@@ -161,6 +165,8 @@ export function writeOmpConfig(
     browser: { enabled: false },
     eval: { py: false, js: false, tools: { enabled: false } },
     find: { enabled: "off" },
+    // Line-number edits made Muse overwrite a closing brace (off by one). Matching the text cannot.
+    ...(demoFiles ? { edit: { mode: "replace" } } : {}),
     todo: { enabled: false },
     web_search: { enabled: true },
     fetch: { enabled: true },
@@ -175,6 +181,8 @@ export function writeOmpConfig(
       "claude-plugins", "agent-plugins", "mcp-json", "omp-plugins", "agents",
     ],
   };
+
+  if (demoFiles) writeFileSync(PAGE_CHECK, pageCheckScript());
 
   const filterPath = join(paths.omp, "mcp-filter.mjs");
   if (mcps.some((m) => m.allowedTools && m.allowedTools.length > 0)) {

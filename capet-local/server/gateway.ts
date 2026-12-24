@@ -27,6 +27,7 @@ export interface GatewayHooks {
   ensureEngine(requested: string | null, idle: () => boolean, gone: () => boolean): Promise<string>;
   /** Model the engine serves right now, or null while it is stopped or loading. */
   loadedModel(): string | null;
+  streamerFiles?(): boolean;
   onActivity(): void;
   /** Reasoning token cap for a request's effort level, or null for no cap. */
   reasoningBudget(effort: string | null): Promise<number | null>;
@@ -255,6 +256,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
   let isCompletion = false;
   if (json) {
     try {
+      // OMP may also advertise tools contributed by the host. Keep the
+      // original schemas, messages and required tool choices intact.
+      if (hooks.streamerFiles?.() && Array.isArray(json.tools) &&
+          (!json.tool_choice || json.tool_choice === "auto")) {
+        const files = json.tools.filter((tool) =>
+          ["read", "edit", "write"].includes(tool?.function?.name));
+        if (files.length) json.tools = files;
+      }
       rewrite(json, modelId);
       if (!hooks.vision()) dropImages(json);
       // An agent keeps the sampling of the model it was opened with (OMP sends it on every

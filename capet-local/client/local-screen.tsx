@@ -363,6 +363,20 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
 
       {selected && (
         <SettingsSection title="4. Mémoire de travail (contexte)">
+          <SettingsSwitch
+            label="Mode streamer"
+            hint="Muse 1.5 30B, Swift Qwen4 et Mistral 5 Turbo sur RTX 4090 Windows. Réserve de VRAM, priorité réduite et contexte limité à 64 K. Le budget VRAM manuel reste prioritaire. Applique le réglage avant de changer de modèle."
+            value={values.streamer}
+            onValueChange={(streamer) => save({ streamer })}
+          />
+          {values.streamer && (
+            <SettingsSwitch
+              label="Agent de démo — fichiers"
+              hint="Garde la lecture, la création et la modification de fichiers. Désactive le terminal, le Web et les MCP dans les nouvelles conversations IA locale. Applique puis ouvre une nouvelle conversation."
+              value={values.streamerFiles}
+              onValueChange={(streamerFiles) => save({ streamerFiles })}
+            />
+          )}
           <SettingsSelect<LocalSettings["contextMode"]>
             label="Taille du contexte"
             hint={CONTEXT_HINT[values.contextMode]}
