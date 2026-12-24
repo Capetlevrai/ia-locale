@@ -36,14 +36,56 @@ function StatsPopover(props: PluginButtonContentProps) {
   );
 }
 
+const levelName = (effort: string) => effort.charAt(0).toUpperCase() + effort.slice(1);
+
+function EffortPopover({ theme }: PluginButtonContentProps) {
+  const text = { color: theme.colors.foreground, fontSize: 13, lineHeight: 19 };
+  return (
+    <View style={{ padding: 16, gap: 8, maxWidth: 340 }}>
+      <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>Raisonnement High conseillé</Text>
+      <Text style={text}>
+        Avec Muse et Swift Qwen4, les résultats en Low et en Medium sont trop aléatoires : la même demande marche une fois
+        et rate la suivante. High ou plus donne des résultats bien plus réguliers.
+      </Text>
+      <Text style={{ ...text, color: theme.colors.foregroundMuted }}>
+        Nos essais sur un Tetris : Muse en réussit 3 sur 5 en Low ou en Medium, 14 sur 15 en High. Swift Qwen4 : 2 sur 5 en
+        Low, 9 sur 10 en High.
+      </Text>
+      <Text style={text}>Tu peux changer de niveau dans le sélecteur de raisonnement, sous la zone de message.</Text>
+    </View>
+  );
+}
+
 /**
  * One composer pill per IA locale agent: live tok/s while it answers, then
  * total time and average speed. The plugin API registers pills per agent, so
- * poll the stats and add/update pills as agents show up.
+ * poll the stats and add/update pills as agents show up. A second pill advises "High" while
+ * the conversation runs below it: it never blocks a message nor changes the level.
  */
 export function startStatsPills(client: PluginClientContext): () => void {
   const pills = new Map<string, PluginButtonRegistration>();
+  const advices = new Map<string, PluginButtonRegistration>();
   let stopped = false;
+
+  const advise = (agentId: string, workspaceId: string, effort: string | null) => {
+    if (!effort) {
+      advices.get(agentId)?.remove();
+      advices.delete(agentId);
+      return;
+    }
+    const label = `${levelName(effort)} : High conseillé`;
+    const existing = advices.get(agentId);
+    if (existing) return existing.update({ label });
+    advices.set(
+      agentId,
+      client.addComposerPill({
+        id: `effort-${agentId}`,
+        workspaceId,
+        agentId,
+        button: { title: "Raisonnement High conseillé", icon: "TriangleAlert", label, behavior: { kind: "popover", Content: EffortPopover } },
+      }),
+    );
+  };
 
   const tick = async () => {
     let agents;
@@ -55,6 +97,7 @@ export function startStatsPills(client: PluginClientContext): () => void {
     for (const entry of agents) {
       const turn = entry.current ?? entry.last;
       if (!turn || !entry.workspaceId) continue;
+      advise(entry.agentId, entry.workspaceId, entry.weakEffort ?? null);
       const label = pillLabel(turn);
       const existing = pills.get(entry.agentId);
       if (existing) {
@@ -90,5 +133,7 @@ export function startStatsPills(client: PluginClientContext): () => void {
     stopped = true;
     for (const pill of pills.values()) pill.remove();
     pills.clear();
+    for (const pill of advices.values()) pill.remove();
+    advices.clear();
   };
 }

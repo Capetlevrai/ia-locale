@@ -2,6 +2,7 @@ import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   applyRpc,
   cancelDownloadRpc,
@@ -396,7 +397,7 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     const ctx = contextFor(p, card);
-    writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature, highEffort: p.streamer && p.model.engine !== "ortaria" }], p.model.id, enabledMcps(values), {
+    writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature }], p.model.id, enabledMcps(values), {
       local: values.localCompaction,
       percent: values.compactPercent,
     }, values.streamer && values.streamerFiles);
@@ -405,7 +406,8 @@ export default function contribute(server: PluginServerContext) {
     const exposed = `${p.model.id}|${ctx}`;
     if (exposed !== advertised) {
       advertised = exposed;
-      if (paseoClient) await refreshProvider(paseoClient);
+      // Not awaited: the model must not wait for the pickers.
+      if (paseoClient) void refreshProvider(paseoClient);
       else refreshPending = true;
     }
     // Loaded, so the context is the real one: open agents must take it.
@@ -531,7 +533,13 @@ export default function contribute(server: PluginServerContext) {
   }
 
   async function registerProvider(paseo: PaseoApi): Promise<void> {
-    await paseo.config.patch({ providers: { [PROVIDER_ID]: await providerEntry() } });
+    const entry = await providerEntry();
+    // A patch makes Paseo probe every agent in every folder and answers only then: over a
+    // minute with a dozen projects, during which the chosen model did not load.
+    const { config } = await paseo.config.get();
+    const saved = (config.providers as Record<string, Record<string, unknown>> | undefined)?.[PROVIDER_ID];
+    if (saved && Object.entries(entry).every(([key, value]) => isDeepStrictEqual(saved[key], value))) return;
+    await paseo.config.patch({ providers: { [PROVIDER_ID]: entry } });
   }
 
   /**
@@ -711,9 +719,48 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
+  /**
+   * Thinking level of the conversations in use, for the composer's advice: read from Paseo, so
+   * the pill follows the selector without waiting for the next message. Only an advice: any
+   * failure leaves it out.
+   */
+  const efforts = new Map<string, string>();
+  let chosenModel: CatalogModel | null = null;
+  let effortsAt = 0;
+  async function refreshEfforts(paseo: PaseoApi): Promise<void> {
+    if (Date.now() - effortsAt < 2_000) return;
+    effortsAt = Date.now();
+    try {
+      chosenModel = findModel((await readSettings()).values.modelId) ?? null;
+      const recent = stats
+        .agentStats()
+        .map(({ agentId, current, last }) => ({ agentId, at: (current ?? last)?.startedAt ?? 0 }))
+        .filter(({ at }) => Date.now() - at < 60 * 60_000)
+        .sort((a, b) => b.at - a.at)
+        .slice(0, 5);
+      await Promise.all(
+        recent.map(async ({ agentId }) => {
+          const agent = (await paseo.agents.ref(agentId).refresh().catch(() => null))?.agent;
+          const effort = agent?.effectiveThinkingOptionId ?? agent?.thinkingOptionId;
+          if (effort) efforts.set(agentId, effort);
+          else efforts.delete(agentId);
+        }),
+      );
+    } catch {
+      // Settings unreadable or Paseo busy: try again on a later poll.
+    }
+  }
+
   server.handle(statsRpc, (_input, { paseo }) => {
     rememberClient(paseo);
-    return { agents: stats.agentStats() };
+    void refreshEfforts(paseo);
+    const advised = (engine.currentPlan()?.model ?? chosenModel)?.adviseHighEffort === true;
+    return {
+      agents: stats.agentStats().map((entry) => {
+        const effort = efforts.get(entry.agentId) ?? "";
+        return { ...entry, weakEffort: advised && ["off", "minimal", "low", "medium"].includes(effort) ? effort : null };
+      }),
+    };
   });
 
   async function buildStatus(): Promise<Status> {

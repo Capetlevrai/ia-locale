@@ -259,6 +259,11 @@ export interface CatalogModel {
   /** OMP model "compat" block for this family. */
   ompCompat: Record<string, unknown>;
   reasoningEfforts: string[] | null;
+  /**
+   * Start conversations at "high" and warn below it. Same Tetris prompt, judged by a rule-based
+   * tester: Muse 3/5 low, 3/5 medium, 14/15 high; Swift Qwen4 2/5 low, 9/10 high.
+   */
+  adviseHighEffort?: boolean;
 }
 
 export interface CatalogMcp {
@@ -514,6 +519,7 @@ export const MODELS: CatalogModel[] = [
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    adviseHighEffort: true,
   },
   {
     id: "muse-glimmer-1.5-30b-16",
@@ -545,6 +551,7 @@ export const MODELS: CatalogModel[] = [
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    adviseHighEffort: true,
   },
   {
     id: "swift-qwen4-35b-a3b-24",
@@ -571,6 +578,7 @@ export const MODELS: CatalogModel[] = [
     sampling: QWEN_SAMPLING,
     ompCompat: QWEN_COMPAT,
     reasoningEfforts: ["low", "high", "xhigh"],
+    adviseHighEffort: true,
   },
   {
     id: "qwen4-35b-a3b-24",
@@ -822,6 +830,7 @@ export const MODELS: CatalogModel[] = [
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    adviseHighEffort: true,
   },
   {
     id: "muse-glimmer-1.5-30b-uncensored-16",
@@ -851,6 +860,7 @@ export const MODELS: CatalogModel[] = [
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    adviseHighEffort: true,
   },
   {
     id: "qwen4-35b-a3b-uncensored-16-24",

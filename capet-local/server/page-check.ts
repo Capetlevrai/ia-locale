@@ -132,19 +132,36 @@ async function inspect(browser, file, watch) {
   const seen = await page.evaluate(() => {
     scrollTo(0, 0);
     const scrolls = document.scrollingElement.scrollHeight > innerHeight + 2 && getComputedStyle(document.body).overflowY !== "hidden";
+    // Side, overflow and tallest block: told only "text is cut", Muse shrank the width of a page that was too high.
     const cut = [];
+    const over = { haut: 0, gauche: 0, droite: 0, bas: 0 };
+    let last = null;
     for (const x of document.querySelectorAll("body *")) {
       if (x.children.length || !x.textContent.trim() || /^(SCRIPT|STYLE)$/.test(x.tagName) || !x.checkVisibility?.({ opacityProperty: true })) continue;
       const q = x.getBoundingClientRect();
-      if (q.width && (q.top < -3 || q.left < -3 || q.right > innerWidth + 3 || (q.bottom > innerHeight + 3 && !scrolls))) cut.push(x.textContent.trim().slice(0, 25));
+      if (!q.width) continue;
+      const out = { haut: -q.top, gauche: -q.left, droite: q.right - innerWidth, bas: scrolls ? 0 : q.bottom - innerHeight };
+      const sides = Object.keys(out).filter((side) => out[side] > 3);
+      if (!sides.length) continue;
+      if (out.bas > 3 && out.bas > over.bas) last = x;
+      for (const side of sides) over[side] = Math.max(over[side], Math.round(out[side]));
+      cut.push(x.textContent.trim().slice(0, 25) + " (" + sides.join(", ") + ")");
     }
+    let hint = "";
+    if (over.haut || over.bas) {
+      hint = " La page est trop HAUTE de " + (over.haut + over.bas) + " px : réduis des hauteurs, pas des largeurs.";
+      // The column that sticks out, and what takes the most room in it.
+      while (last?.parentElement && last.getBoundingClientRect().height < innerHeight * 0.6) last = last.parentElement;
+      const big = last && [...last.children].sort((m, n) => n.getBoundingClientRect().height - m.getBoundingClientRect().height)[0];
+      if (big) hint += " Bloc le plus haut de la colonne qui dépasse : <" + big.tagName.toLowerCase() + (big.id ? " id=" + big.id : big.classList[0] ? " class=" + big.classList[0] : "") + "> « " + big.textContent.trim().replace(/\\s+/g, " ").slice(0, 30) + " », " + Math.round(big.getBoundingClientRect().height) + " px.";
+    } else if (over.gauche || over.droite) hint = " La page est trop LARGE de " + (over.gauche + over.droite) + " px.";
     const blank = [...document.querySelectorAll("canvas")].filter((c) => {
       try {
         const g = c.width && c.height && c.getContext("2d");
         return g && !g.getImageData(0, 0, c.width, c.height).data.some(Boolean);
       } catch { return false; }
     }).map((c) => c.id || "sans id");
-    return { cut: cut.slice(0, 5), blank };
+    return { cut: cut.slice(0, 5), hint, blank };
   });
   return { errors: [...new Set(errors)].slice(0, 5), button, text, ...seen };
 }
@@ -189,7 +206,7 @@ export default function (pi) {
           : "Vérification dans Chrome : aucune erreur JavaScript." +
             (r.button ? " Après un clic sur « " + r.button + " »" : " Après l'ouverture") +
             ", une seconde d'attente, puis flèches et Espace pressés une fois, texte visible : " + r.text +
-            (r.cut.length ? "\\nTexte coupé par le bord de l'écran (1280x800), à corriger : " + r.cut.join(" | ") : "") +
+            (r.cut.length ? "\\nTexte coupé par le bord de l'écran (1280x800), à corriger : " + r.cut.join(" | ") + "." + r.hint : "") +
             (r.blank.length ? "\\nCanvas encore vides (normal seulement s'il n'y a rien à y afficher) : " + r.blank.join(", ") : "") +
             (r.cut.length ? "" : "\\nSi la demande est remplie, conclus maintenant sans relire le fichier.");
       failures = !r || r.errors.length ? failures + 1 : 0;

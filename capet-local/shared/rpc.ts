@@ -162,6 +162,8 @@ export interface AgentStats {
   workspaceId: string | null;
   current: TurnStats | null;
   last: TurnStats | null;
+  /** Thinking level under "high" on a model we advise to run at "high" or more, else null. */
+  weakEffort?: string | null;
 }
 
 export const statsRpc = defineRpc({
