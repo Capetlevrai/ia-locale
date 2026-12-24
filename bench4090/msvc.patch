@@ -1,0 +1,28 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 145d9a4..23c0265 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1,5 +1,14 @@
+ #include "server-context.h"
+ #include <atomic>
++#ifdef _MSC_VER
++#include <intrin.h>
++static int glimmer_ctz(unsigned mask) {
++    unsigned long index;
++    return _BitScanForward(&index, mask) ? (int) index : 32;
++}
++#else
++#define glimmer_ctz __builtin_ctz
++#endif
+ #include <thread>
+ #include "base64.hpp"
+ #include "server-chat.h"
+@@ -5711,7 +5720,7 @@ private:
+                         llama_memory_tree_prune_cells(mem_tgt, slot.id, keep_mask);
+                     } else {
+                         // L2a: recover across all 8 fixed sequences
+-                        const int32_t seq_win = cur_node < 0 ? 0 : __builtin_ctz((unsigned) tree.nodes[cur_node].seq_mask);
++                        const int32_t seq_win = cur_node < 0 ? 0 : glimmer_ctz((unsigned) tree.nodes[cur_node].seq_mask);
+                         GGML_ASSERT(seq_win >= 0 && seq_win < slot.tree_n_seqs);
+                         GGML_ASSERT(llama_memory_seq_rm(mem_tgt, seq_win, pos_keep_end, -1));
+                         for (int32_t s = 0; s < slot.tree_n_seqs; ++s) {

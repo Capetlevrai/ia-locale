@@ -323,7 +323,7 @@ function buildOrtariaArgs(plan: EnginePlan, cacheExpertsOverride?: number): stri
   return args;
 }
 
-function buildOrtariaEnv(plan: EnginePlan, baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function buildOrtariaEnv(plan: EnginePlan, baseEnv?: NodeJS.ProcessEnv, fastPrefill = false): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...(baseEnv ?? process.env) };
   // Clear inherited DS4_* flags so each launch uses the verified Turbo preset cleanly.
   for (const key of Object.keys(env)) {
@@ -342,8 +342,8 @@ function buildOrtariaEnv(plan: EnginePlan, baseEnv?: NodeJS.ProcessEnv): NodeJS.
     DS4_M5_SHADOW_SLOTS: "0",
     DS4_M5_SEG_GRAPH: "1",
     DS4_M5_ADAPT_TOTAL: "1200",
-    DS4_M5_PREFILL_CHUNK: "512",
-    DS4_M5_LONG_CHUNK: "512",
+    DS4_M5_PREFILL_CHUNK: fastPrefill ? "2048" : "512",
+    DS4_M5_LONG_CHUNK: fastPrefill ? "2048" : "512",
     DS4_M5_MTP_DRAFT_VOCAB: "98304",
     DS4_M5_RAM_TIER: "1",
     DS4_M5_SSD_PIN: "1",
@@ -358,7 +358,18 @@ function buildOrtariaEnv(plan: EnginePlan, baseEnv?: NodeJS.ProcessEnv): NodeJS.
   return env;
 }
 
-function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): string[] {
+// Experimental, locally built sm_89 fork. Never route other models or --fit to it.
+function glimmer4090(plan: EnginePlan, gpu: GpuInfo | null, budget: number | null): string | null {
+  if (!IS_WINDOWS || process.env.CAPET_GLIMMER_4090 !== "1" ||
+      !gpu || gpu.vendor !== "nvidia" || gpu.index < 0 || !/RTX 4090$/i.test(gpu.name.trim()) ||
+      !plan.variant.startsWith("cuda-") || plan.model.id !== "muse-glimmer-1.5-30b-24" ||
+      plan.speculative !== "dflash" || plan.ctx !== 65536 || plan.budgetMiB !== null ||
+      (plan.vision && !plan.visionOnCpu) || budget === null || budget < 19500) return null;
+  const exe = join(paths.runtime, "glimmer-72a7e38-sm89", "llama-server.exe");
+  return existsSync(exe) ? exe : null;
+}
+
+function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean, glimmer: boolean): string[] {
   const kv = plan.model.kvCacheType ?? "q8_0";
   const { model } = plan;
   const isMetal = plan.variant === "metal";
@@ -369,11 +380,12 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): strin
     "--alias", model.id,
     "--no-webui",
     "-fa", "on",
-    "-ctk", kv, "-ctv", kv,
+    "-ctk", glimmer ? "q4_1" : kv, "-ctv", glimmer ? "q4_1" : kv,
+    ...(glimmer ? ["--cache-type-k-swa", "f16", "--cache-type-v-swa", "f16", "--lazy-mode", "off", "--no-context-shift"] : []),
     "-np", "1",
     // Bench 2026-10-17 (Swift IQ4_XS, 34K prompt): ub 512 reads context 20% faster
     // than ub 128 for ~7K less context; ub 1024 adds nothing.
-    "-b", "2048", "-ub", "512",
+    "-b", "2048", "-ub", glimmer ? "2048" : "512",
     // RAM: a model fully on the GPU keeps no mapped copy in RAM (14 GB -> 1 GB). MoE experts
     // left on the CPU are read from the mapped file instead: copied, they counted ~10 GB
     // against Windows' commit limit on a 10 GB card (laptop engine crashed at 2.6 GB free).
@@ -455,7 +467,7 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean): strin
       "--spec-draft-n-max", String(model.dflash.draftMax),
       "-md", modelPath(model.dflash.localName),
       "-ngld", "999",
-      "-ctkd", kv, "-ctvd", kv,
+      ...(glimmer ? [] : ["-ctkd", kv, "-ctvd", kv]),
     );
   }
   return args;
@@ -640,19 +652,25 @@ async function launch(
   superseded: () => boolean,
   ortariaExpertsOverride?: number,
   lowPriority = false,
+  glimmerExe: string | null = null,
+  fastPrefill = false,
 ): Promise<"ok" | "memory" | "error"> {
   const ortaria = isOrtaria(plan.model);
-  const args = ortaria ? buildOrtariaArgs(plan, ortariaExpertsOverride) : [...buildArgs(plan, marginMiB, offload), ...pin.args];
-  const spawnEnv = ortaria ? buildOrtariaEnv(plan, pin.env) : pin.env;
+  const exe = glimmerExe ?? plan.exe;
+  const args = ortaria ? buildOrtariaArgs(plan, ortariaExpertsOverride) : [...buildArgs(plan, marginMiB, offload, !!glimmerExe), ...pin.args];
+  const spawnEnv = ortaria ? buildOrtariaEnv(plan, pin.env, fastPrefill) : glimmerExe ? {
+    ...pin.env, LLAMA_P11_L1: "1", LLAMA_P11_L2: "2", LLAMA_P11_L3: "0",
+    LLAMA_P11_L5: "1", LLAMA_P11_FAST_TOPP: "1", LLAMA_P12_R: "0",
+  } : pin.env;
   const logName = ortaria ? "ds4-server.log" : "llama-server.log";
   const log = createWriteStream(join(paths.logs, logName), { flags: "w" });
   // The key stays out of the log, which users send along with their questions.
-  log.write(`"${plan.exe}" ${args.join(" ")}\n`);
+  log.write(`"${exe}" ${args.join(" ")}\n`);
   const pinned = Object.entries(spawnEnv ?? {}).filter(([name]) => /^(GGML_VK_|CUDA_VISIBLE_DEVICES$|CUDA_DEVICE_ORDER$|HIP_VISIBLE_DEVICES$|DS4_)/.test(name));
   log.write(`${pinned.map(([name, value]) => `${name}=${value}`).join(" ")}\n\n`);
   sharedAfterLoadMiB = null;
-  const proc = spawnProcess(plan.exe, ortaria ? args : [...args, "--api-key", ENGINE_KEY], {
-    cwd: dirname(plan.exe),
+  const proc = spawnProcess(exe, ortaria ? args : [...args, "--api-key", ENGINE_KEY], {
+    cwd: dirname(exe),
     stdio: "pipe",
     windowsHide: true,
     env: spawnEnv,
@@ -818,7 +836,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
       }
     }
     if (streamingApp && !status.notice) {
-      status.notice = `${streamingApp} détecté : mode protection live activé (2,5 Go de VRAM gardés libres + priorité réduite pour éviter tout lag du stream).`;
+      status.notice = `${streamingApp} détecté : priorité réduite demandée. En mode auto, marge VRAM visée de ${isOrtaria(plan.model) ? "1,5" : "2,5"} Gio.`;
     }
     const minMiB = minBudgetMiB(plan.model, visionOnGpu(plan), plan.speculative === "dflash");
 
@@ -847,6 +865,14 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     let memoryRetried = false;
     const effectiveOrtariaBudget = budgetMiB;
     let ortariaExperts = ortariaExpertsForBudget(plan.model, effectiveOrtariaBudget, plan.budgetMiB !== null);
+    // The 2048-token prefill buffer needs ~400 MiB more. Keep the 128K preset,
+    // automatic sizing, OBS protection and explicit budgets unchanged.
+    let fastPrefill = process.env.CAPET_MISTRAL_4090 === "1" && IS_WINDOWS &&
+      !streamingApp && gpuInfo?.vendor === "nvidia" && /RTX 4090$/i.test(gpuInfo.name.trim()) &&
+      plan.model.id === "mistral5-nemochonk-95b-ortaria-24" && plan.ctx === 65536 &&
+      plan.budgetMiB === null && !vmCapped && freeBefore !== null && freeBefore >= 23200 &&
+      plan.speculative === "mtp";
+    if (fastPrefill) ortariaExperts = Math.min(6000, plan.model.ortaria?.cacheExperts ?? 6000);
     const pin = await pinTo(plan, gpuInfo);
 
     // One automatic retry with less VRAM if the engine dies for lack of memory.
@@ -877,6 +903,8 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         superseded,
         isOrtaria(plan.model) ? ortariaExperts : undefined,
         !!streamingApp,
+        streamingApp || vmCapped || memoryRetried ? null : glimmer4090(plan, gpuInfo, budgetMiB),
+        fastPrefill,
       );
       if (superseded()) {
         // The next load resets the status and stops whatever this one left running.
@@ -923,8 +951,9 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         continue;
       }
       if (outcome === "memory" && isOrtaria(plan.model) && ortariaExperts > 1500) {
+        fastPrefill = false;
         ortariaExperts = Math.max(1500, ortariaExperts - 400);
-        status.notice = `VRAM juste pour Ortaria : passage automatique à ${ortariaExperts} experts en VRAM pour garder le contexte 128K.`;
+        status.notice = `VRAM juste pour Ortaria : passage automatique à ${ortariaExperts} experts en VRAM pour garder le contexte demandé.`;
         status.error = null;
         status.state = "starting";
         await new Promise((resolve) => setTimeout(resolve, 1500));

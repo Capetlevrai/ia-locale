@@ -1,3 +1,4 @@
 *.sh text eol=lf
 setup/install-helper.mjs text eol=lf
 capet-local/standalone/ia-locale text eol=lf
+bench4090/*.patch text eol=lf
