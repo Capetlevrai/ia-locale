@@ -110,6 +110,29 @@ Pour maximiser la mémoire utile et accélérer la première réponse (surtout s
 - **Isolation MCP et découvertes externes** : `mcp.enableProjectConfig: false`, `tools.commandNotices: false` et blocage des providers tiers (`claude`, `codex`, `cursor`, `gemini`, `opencode`, `windsurf`, `cline`, `vscode`, `claude-plugins`, `agent-plugins`, `mcp-json`, `omp-plugins`, `agents`) pour qu'aucun MCP ou skill installé ailleurs sur le PC ne vienne gonfler le contexte en silence.
 - **Indicateur de contexte recalibré** : `OMP_BASE_TOKENS` passé de `8300` à `5500` dans `capet-local/server/catalog.ts`.
 
+## Conseil : raisonnement « High » au minimum avec Muse et Swift Qwen4
+
+Avec **Muse Glimmer 1.5** et **Swift Qwen4 35B**, choisis le niveau de raisonnement **High** (Élevé)
+ou plus dans le sélecteur de l'agent, surtout pour du code. En **Low** et en **Medium**, nos résultats
+étaient trop aléatoires pour être satisfaisants : avec la même demande, un jeu marchait et le suivant
+non.
+
+Mesuré le 24 décembre 2026 sur une RTX 4090, avec l'agent de démo du mode streamer. Même demande à
+chaque essai (« Fais un jeu Tetris moderne. »), puis un testeur automatique joue à chaque jeu :
+déplacements, rotations, lignes effacées, fin de partie et relance.
+
+| Raisonnement | Muse Glimmer 1.5 30B | Swift Qwen4 35B |
+| --- | ---: | ---: |
+| Low | 3 réussis sur 5 (25 à 56 s) | 2 sur 5 (28 à 86 s) |
+| Medium | 3 sur 5 (29 à 63 s) | niveau non proposé |
+| **High** | **14 sur 15** (36 à 118 s) | **9 sur 10** (33 à 86 s) |
+
+High prend souvent un peu plus de temps, mais évite de devoir recommencer. Ce n'est pas une garantie :
+un jeu raté reste possible. Les séries Low et Medium sont courtes (5 essais) et un seul type de
+demande a été noté ainsi. Le niveau au-dessus, xHigh, n'a pas été mesuré dans cette série.
+
+Swift Qwen4 35B et le mode streamer arriveront dans une prochaine version du plugin.
+
 ## Conseil : désactiver OpenCode dans Paseo
 
 IA locale fonctionne avec **Oh My Pi**, pas avec OpenCode. Si OpenCode est installé sur le PC, Paseo
