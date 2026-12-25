@@ -420,7 +420,8 @@ export async function loadBasalt(l: BasaltLoad): Promise<void> {
     throw new Error("Chargement de Basalt arrêté.");
   };
   halt();
-  if (!l.gpu || l.gpu.index < 0) return fail("Aucune carte NVIDIA détectée pour Basalt.");
+  // The card was read again for this load: it may no longer be the one the plan was made for.
+  if (!l.gpu || !basaltEligible(l.gpu)) return fail("La carte utilisée ne convient pas à Basalt : il demande une carte NVIDIA RTX 50 (Blackwell) et un pilote 580 ou plus récent.");
   // Never stop that program, nor take it for our engine. Not a Basalt failure either.
   if (await portBusy(l.port)) return fail(portMessage(l.port));
   try {
@@ -469,7 +470,11 @@ export async function loadBasalt(l: BasaltLoad): Promise<void> {
       refused = true;
     } finally {
       // Read once, at start.
-      rmSync(keyFile, { force: true });
+      try {
+        rmSync(keyFile, { force: true });
+      } catch {
+        // Held by another program: written over by the next load, and the key dies with this session.
+      }
     }
     if (l.superseded()) return;
     if (outcome === "ok" && !l.stopped()) {

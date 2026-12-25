@@ -78,3 +78,18 @@ on("programme refusé par Windows : llama.cpp prend le relais, avec le motif", a
     await installFakeBasalt();
   }
 }, 60_000);
+
+on("une autre carte prend la place entre le choix et le lancement : Basalt n'est pas lancé, llama.cpp sert", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 2100)); // The plugin keeps a reading 2 s.
+  const older = card({ name: "NVIDIA GeForce RTX 3090", computeCap: 8.6, vramTotalMiB: 24576, vramFreeMiB: 24000 });
+  let reads = 0;
+  pc.onGpuRead = () => {
+    if (++reads === 2) pc.gpu = older;
+  };
+  expect(await (await ask()).text()).toContain("[DONE]");
+  expect(reads).toBeGreaterThan(1);
+  expect(tried()).toEqual([]);
+  const { engine: state } = await status();
+  expect(state.modelId).toBe(llama.id);
+  expect(state.notice).toMatch(/RTX 50.*« Muse Glimmer 1\.5 30B — 16 Go.*llama\.cpp/);
+}, 60_000);

@@ -510,6 +510,8 @@ export default function contribute(server: PluginServerContext) {
       return next;
     } catch (error) {
       assertActive();
+      // Basalt may have been refused because the card changed: look at it again.
+      if (isBasalt(next.model)) gpuCache = null;
       const other = await replan().catch((why: Error) => {
         // Basalt failed and nothing here can replace it: say what to download.
         if (isBasalt(next.model)) engine.engineStatus().error = why.message;

@@ -53,8 +53,8 @@ const K = 1024;
  * then: ~65 tok/s in conversation and 148 in code, 1059 MiB free at the lowest, against 41 for
  * 64K without DFlash. 64K/1024 and 128K/1024 don't; without DFlash, 128K/1024 and 32K/2560 load. 2.50 bits:
  * 128K/1024 and 64K/1024 load. 16K of context are worth ~110 MiB, so below 64K the reserve
- * stays at 300: 32K/512 would only save 9 MiB on 64K/300. A full 64K was read without DFlash
- * (2793 MiB free at the lowest). Still to measure: a full context with it, and OBS really recording.
+ * stays at 300: 32K/512 would only save 9 MiB on 64K/300. A full 64K was read with DFlash
+ * (695 MiB free at the lowest) and without (2793). Still to measure: OBS really recording.
  */
 export const BASALT_STEPS: { alone: BasaltStep[]; streaming: BasaltStep[] } = {
   alone: [
@@ -147,7 +147,7 @@ export function basaltModels(family: Pick<CatalogModel, "sampling" | "ompCompat"
       id: "muse-glimmer-1.5-30b-basalt-16",
       label: "Muse Glimmer 1.5 30B Basalt — 16 Go",
       technical: technical("3,00"),
-      description: `Pour les RTX 50, avec le moteur Basalt, tout sur la carte. ${ONE_FILE} Essais en cours : contexte rempli et OBS pas encore mesurés.`,
+      description: `Pour les RTX 50, avec le moteur Basalt, tout sur la carte. ${ONE_FILE} Essais en cours : OBS pas encore mesuré.`,
       main: stq("3.00bpw-Attn3.50", 14878690804, "5331df43e820378e271b54d5f964c0a4f6859ce45cc21c9a21c9a3fdf40182ed"),
       recommendedVramGb: 16,
       minVramGb: 15,
