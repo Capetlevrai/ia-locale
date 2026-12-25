@@ -285,6 +285,10 @@ export default function contribute(server: PluginServerContext) {
     if (!patch) return { ok: false, message: "Aucune mise à jour MTP disponible pour ce modèle." };
     const dest = engine.modelPath(model.main.localName);
     if (!existsSync(dest)) return { ok: false, message: `${model.label} n'est pas téléchargé.` };
+    // A .path pointer leads to the user's own file: never rewrite it.
+    if (!engine.ownModelFiles(model.main.localName).includes(dest)) {
+      return { ok: false, message: `${model.label} est rangé hors du dossier d'IA locale : mets ce fichier à jour toi-même.` };
+    }
     const free = diskFree(paths.models);
     const needed = patch.patchBytes + 512 * 1024 * 1024;
     if (free !== null && free < needed) {
