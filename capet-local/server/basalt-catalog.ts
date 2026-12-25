@@ -6,11 +6,16 @@ import type { GpuInfo } from "../shared/rpc";
 import type { CatalogModel, HfFile } from "./catalog";
 
 /**
- * The one switch. false: Basalt is an option, its models are listed on a card that can run
- * them and never chosen by themselves. true: they come first in the catalogue, so the first
- * one that fits becomes the recommended model.
+ * The one pack recommended without being asked for, and where: the only one we ran for real, on
+ * the only size of card we ran it on. `vramGb` is rounded, as every tier is. `minRamGb` is what
+ * the llama.cpp Muse Glimmer that takes over asks for, and Basalt itself commits about 18 GB.
+ * Everywhere else Basalt stays an option, listed last. null: an option everywhere.
  */
-export const BASALT_AUTOMATIC: boolean = false;
+export const BASALT_RECOMMENDED: { id: string; vramGb: number; minRamGb: number } | null = {
+  id: "muse-glimmer-1.5-30b-basalt-16",
+  vramGb: 16,
+  minRamGb: 24,
+};
 
 /**
  * Systems Basalt is offered on. Linux: upstream publishes builds, but nobody here ran one, no
@@ -31,6 +36,13 @@ export function basaltEligible(
   if (!SYSTEMS[`${platform}-${arch}`]) return false;
   if (card?.vendor !== "nvidia" || card.index < 0) return false;
   return card.computeCap === COMPUTE_CAP && (card.driverMajor ?? 0) >= MIN_DRIVER;
+}
+
+/** The pack to recommend on this PC, or null: the usual llama.cpp choice then stands. */
+export function basaltRecommended(card: GpuInfo | null, ramGb: number, eligible = basaltEligible(card)): string | null {
+  const pick = BASALT_RECOMMENDED;
+  if (!pick || !card || !eligible) return null;
+  return Math.round(card.vramTotalMiB / 1024) === pick.vramGb && ramGb >= pick.minRamGb ? pick.id : null;
 }
 
 /** One way to load a pack: context, VRAM that must stay free, DFlash-2 or not. */
@@ -147,7 +159,7 @@ export function basaltModels(family: Pick<CatalogModel, "sampling" | "ompCompat"
       id: "muse-glimmer-1.5-30b-basalt-16",
       label: "Muse Glimmer 1.5 30B Basalt — 16 Go",
       technical: technical("3,00"),
-      description: `Pour les RTX 50, avec le moteur Basalt, tout sur la carte. ${ONE_FILE} Essais en cours : OBS pas encore mesuré.`,
+      description: `Pour les RTX 50, avec le moteur Basalt, tout sur la carte. ${ONE_FILE} Essayé sur une RTX 5080 Laptop. Avec OBS ouvert, contexte réduit et réponses plus lentes.`,
       main: stq("3.00bpw-Attn3.50", 14878690804, "5331df43e820378e271b54d5f964c0a4f6859ce45cc21c9a21c9a3fdf40182ed"),
       recommendedVramGb: 16,
       minVramGb: 15,

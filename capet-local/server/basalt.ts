@@ -23,7 +23,7 @@ import { join, sep } from "node:path";
 import { Transform } from "node:stream";
 import type { GpuInfo } from "../shared/rpc";
 import type { LocalSettings } from "../shared/settings";
-import { BASALT_AUTOMATIC, BASALT_STEPS, basaltEligible, DRAFTER_MIB, type BasaltStep } from "./basalt-catalog";
+import { BASALT_STEPS, basaltEligible, DRAFTER_MIB, type BasaltStep } from "./basalt-catalog";
 import { basaltDir, basaltExe, cleanPythonEnv } from "./basalt-install";
 import type { CatalogModel, RuntimeVariant } from "./catalog";
 import type { EnginePlan } from "./engine";
@@ -40,16 +40,16 @@ export function isBasalt(model: Pick<CatalogModel, "engine"> | null | undefined)
 
 // --- catalogue -------------------------------------------------------------
 
-/** Models in the order they are offered: Basalt's come last, or first once automatic. */
-export function rankBasalt(models: CatalogModel[], automatic = BASALT_AUTOMATIC): CatalogModel[] {
+/** Models in the order they are offered: Basalt's come last, but for the one recommended on this PC (basaltRecommended). */
+export function rankBasalt(models: CatalogModel[], recommended: string | null): CatalogModel[] {
   const own = models.filter(isBasalt);
-  const others = models.filter((m) => !isBasalt(m));
-  return automatic ? [...own, ...others] : [...others, ...own];
+  const first = own.filter((m) => m.id === recommended);
+  return [...first, ...models.filter((m) => !isBasalt(m)), ...own.filter((m) => !first.includes(m))];
 }
 
 /** Whether a model may be recommended without being asked for. */
-export function mayRecommend(model: CatalogModel, automatic = BASALT_AUTOMATIC): boolean {
-  return automatic || !isBasalt(model);
+export function mayRecommend(model: CatalogModel, recommended: string | null): boolean {
+  return !isBasalt(model) || model.id === recommended;
 }
 
 // --- memory ----------------------------------------------------------------
@@ -341,6 +341,20 @@ export function forgetBasaltFailures(): void {
 /** llama.cpp models that stand in for a Basalt one, best first. */
 const STAND_INS = ["muse-glimmer-1.5-30b-24", "muse-glimmer-1.5-30b-16"];
 
+/** Those this PC can hold, by the catalogue's own figures. */
+function standInsFor(models: CatalogModel[], vramGb: number, ramGb: number): CatalogModel[] {
+  return STAND_INS.map((id) => models.find((m) => m.id === id))
+    .filter((m): m is CatalogModel => !!m && vramGb >= m.minVramGb && ramGb >= (m.minRamGb ?? 0));
+}
+
+/** What to say after "Basalt could not be installed": a first install has nothing else to serve with. */
+export function withoutBasalt(models: CatalogModel[], vramGb: number, ramGb: number): string {
+  const [first] = standInsFor(models, vramGb, ramGb);
+  return first
+    ? `Pour t'en passer : installe « ${first.label} » et le moteur llama.cpp dans IA locale.`
+    : "Pour t'en passer : choisis un autre modèle dans IA locale.";
+}
+
 /**
  * The model that will really serve when `model` is asked for: itself, or, when Basalt can't,
  * the llama.cpp Muse Glimmer already on this PC, with the reason. `fits` is the plan's own
@@ -361,8 +375,7 @@ export function servingModel(
   const vramGb = o.card ? Math.round(o.card.vramTotalMiB / 1024) : 0;
   // Failed: the same model on the other engine. Never possible on this card: whatever serves here, best first.
   const others = eligible ? [] : o.models.filter((m) => (m.engine ?? "llama") === "llama" && !m.appleOnly && !STAND_INS.includes(m.id));
-  const onThisPc = [...STAND_INS.map((id) => o.models.find((m) => m.id === id)), ...others]
-    .filter((m): m is CatalogModel => !!m && vramGb >= m.minVramGb && o.ramGb >= (m.minRamGb ?? 0));
+  const onThisPc = [...standInsFor(o.models, vramGb, o.ramGb), ...others.filter((m) => vramGb >= m.minVramGb && o.ramGb >= (m.minRamGb ?? 0))];
   const fitting = onThisPc.filter((m) => o.fits?.(m) ?? true);
   const again = failed ? " Basalt sera réessayé au prochain démarrage de Paseo." : o.exe || !eligible ? "" : " Pour l'installer : « Moteur d'IA », dans IA locale.";
   const standIn = fitting.find(o.usable);

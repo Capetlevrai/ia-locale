@@ -163,7 +163,7 @@ ne servent plus.
 Le plugin tourne sur llama.cpp. On suit et on mesure quatre autres moteurs (Strata, PolyStrata,
 Basalt, Maya) pour savoir si l'un d'eux mérite d'être proposé en option : compatibilité
 matérielle, mesures face à llama.cpp et prochains essais sont dans [MOTEURS.md](MOTEURS.md).
-Basalt est proposé en option sur les cartes RTX 50 ; les trois autres ne sont pas installés
+Basalt est recommandé sur les cartes RTX 50 de 16 Go et proposé en option sur les autres RTX 50 ; les trois autres ne sont pas installés
 par le plugin.
 
 ## Mettre à jour, désinstaller

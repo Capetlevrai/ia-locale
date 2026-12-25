@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { LocalSettingsSchema } from "../shared/settings";
 import * as basalt from "../server/basalt";
-import { BASALT_AUTOMATIC, BASALT_RUNTIME, basaltEligible } from "../server/basalt-catalog";
+import { BASALT_RUNTIME, basaltEligible, basaltRecommended } from "../server/basalt-catalog";
 import { basaltDiskProblem, isBasaltEntry, uvEnv } from "../server/basalt-install";
 import { findModel, MODELS } from "../server/catalog";
 import { estimateCtx, makePlan, minBudgetMiB } from "../server/engine";
@@ -52,13 +52,24 @@ describe("catalogue", () => {
     expect(packs.some((m) => others.has(m.main.localName))).toBe(false);
   });
 
-  test("option seulement ; un seul interrupteur le rend automatique", () => {
-    expect(BASALT_AUTOMATIC).toBe(false);
-    expect(basalt.rankBasalt(MODELS)).toEqual(MODELS);
-    expect(packs.some((m) => basalt.mayRecommend(m))).toBe(false);
-    expect(MODELS.filter((m) => !basalt.isBasalt(m)).every((m) => basalt.mayRecommend(m))).toBe(true);
-    expect(basalt.rankBasalt(MODELS, true).slice(0, 4)).toEqual(packs);
-    expect(basalt.mayRecommend(packs[0], true)).toBe(true);
+  test("conseillé sur Blackwell 16 Go avec assez de RAM, en option partout ailleurs", () => {
+    const pick = (changes: Parameters<typeof card>[0], ramGb = 32) => basaltRecommended(card(changes), ramGb, basaltEligible(card(changes), "win32", "x64"));
+    const best = "muse-glimmer-1.5-30b-basalt-16";
+    for (const vramTotalMiB of [15900, 16303, 16376, 16384]) expect(pick({ vramTotalMiB })).toBe(best);
+    expect(pick({}, 24)).toBe(best);
+    expect(pick({}, 23)).toBeNull();
+    for (const vramTotalMiB of [8151, 12227, 20470, 24463, 32607]) expect(pick({ vramTotalMiB })).toBeNull();
+    expect(pick({ computeCap: 8.9 })).toBeNull();
+    expect(pick({ driverMajor: 579 })).toBeNull();
+    expect(basaltRecommended(null, 64)).toBeNull();
+    // Not recommended: the catalogue as it is. Recommended: that pack alone moves to the front.
+    expect(basalt.rankBasalt(MODELS, null)).toEqual(MODELS);
+    expect(packs.some((m) => basalt.mayRecommend(m, null))).toBe(false);
+    const ranked = basalt.rankBasalt(MODELS, best);
+    expect(ranked[0].id).toBe(best);
+    expect(ranked.slice(1)).toEqual(MODELS.filter((m) => m.id !== best));
+    expect(packs.filter((m) => basalt.mayRecommend(m, best)).map((m) => m.id)).toEqual([best]);
+    expect(MODELS.filter((m) => !basalt.isBasalt(m)).every((m) => basalt.mayRecommend(m, best))).toBe(true);
   });
 });
 

@@ -969,7 +969,7 @@ export const MODELS: CatalogModel[] = [
     ompCompat: QWEN_COMPAT,
     reasoningEfforts: ["low", "high", "xhigh"],
   },
-  // --- Basalt, RTX 50 only: hidden on any other card, never recommended (BASALT_AUTOMATIC). ---
+  // --- Basalt, RTX 50 only: hidden on any other card, one of them recommended on 16 GB (BASALT_RECOMMENDED). ---
   ...basaltModels({
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
