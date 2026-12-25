@@ -2,7 +2,7 @@
 // an ampersand in its name, before any server module reads the environment.
 
 import { afterAll, beforeAll, beforeEach, mock, test } from "bun:test";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -156,6 +156,13 @@ export function alive(pid: number): boolean {
   }
 }
 
+/** Alive, and really from this test's folder: Windows soon gives a dead process's number to another program. */
+function ours(pid: number): boolean {
+  if (!alive(pid)) return false;
+  const path = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').ExecutablePath`]).toString();
+  return path.includes(basename(dirname(HOME)));
+}
+
 export async function until(done: () => boolean, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms;
   while (!done()) {
@@ -244,7 +251,7 @@ export async function engineBench() {
       engine.makePlan(model, basalt.isBasalt(model) ? basalt.basaltExe()! : llamaExe, "cuda-13.5", LocalSettingsSchema.parse({ modelId: model.id, ...over }), JSON.stringify(over), card(), pc.streaming),
     /** [context, reserve, drafts] of each start, in order. */
     tried: () => log("launcher").map(({ args }) => ["--max-context", "--vram-reserve-mib", "--spec"].map((name) => Number(args![args!.indexOf(name) + 1]))),
-    running: () => log().filter((e) => ["launcher", "trampoline", "server", "engine", "llama"].includes(e.role) && alive(e.pid)),
+    running: () => log().filter((e) => ["launcher", "trampoline", "server", "engine", "llama"].includes(e.role) && ours(e.pid)),
     loaded: () => until(() => log("engine").length > 0),
     /** The plugin has written down every process of the tree. */
     treeNoted: () => until(() => JSON.parse(readFileSync(join(HOME, "state.json"), "utf8")).basaltTree?.length >= 4),
