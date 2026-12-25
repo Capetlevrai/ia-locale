@@ -897,6 +897,19 @@ export default function contribute(server: PluginServerContext) {
     return reload !== null && engine.isReady() && engine.currentPlan() === reload.of;
   }
 
+  /** Its engine died by itself during the answer: what the user asked for still has to load. Strata: onStrataLost does it. */
+  function reloadOwed(): boolean {
+    if (reloadQueued()) return true;
+    const of = engine.currentPlan();
+    return reload !== null && !reload.streamerOnly && of === reload.of && of.model.engine !== "strata" && engine.engineStatus().state === "error";
+  }
+
+  /** Strata just died and is being cleared away: onStrataLost starts the waiting load. */
+  function leftToStrata(): boolean {
+    const of = engine.currentPlan();
+    return reload !== null && reload.of === of && of.model.engine === "strata" && engine.engineStatus().state === "error";
+  }
+
   function dropReload(): void {
     const dropped = reload;
     reload = null;
@@ -958,7 +971,11 @@ export default function contribute(server: PluginServerContext) {
       const next = await load.replan();
       await engineOwned();
       // Canceled or replaced meanwhile, or a call got in first: the next quiet moment tries again.
-      if (reload !== load || !reloadQueued() || callsInFlight() > 0) return null;
+      if (reload !== load || callsInFlight() > 0) return null;
+      if (!reloadOwed()) {
+        if (!leftToStrata()) dropReload();
+        return null;
+      }
       reload = null;
       // Nothing awaited since the check above: no call can start on the engine about to stop.
       runLoad(next, load);
@@ -1051,11 +1068,9 @@ export default function contribute(server: PluginServerContext) {
     loadedModel: () => (engine.isReady() ? (engine.currentPlan()?.model.id ?? null) : null),
     onActivity: () => (lastActivity = Date.now()),
     onIdle() {
-      if (!reloadQueued()) {
-        // Strata just died and is being cleared away: onStrataLost starts the waiting load.
-        const of = engine.currentPlan();
-        if (reload && reload.of === of && of.model.engine === "strata" && engine.engineStatus().state === "error") return;
-        return dropReload();
+      if (!reloadOwed()) {
+        if (!leftToStrata()) dropReload();
+        return;
       }
       void tryReload().then((problem) => {
         if (problem) engine.engineStatus().notice = `Rechargement impossible : ${problem}`;
