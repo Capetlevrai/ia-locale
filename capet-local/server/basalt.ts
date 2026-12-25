@@ -181,6 +181,10 @@ export function basaltArgs(
     "--fit-max-tokens",
     // Images only as data: URLs. A local caller could otherwise name any file of the PC, or a web address.
     "--image-remote-only",
+    // v0.11.0 sends a wrong call when Muse drafts one in its thinking: the draft starts the tool
+    // grammar, which then masks the real one (basalt #4214, fixed after this version). Measured on
+    // a hard case: 6 right calls of 12 with the grammar, 24 of 24 without. See withoutGrammar().
+    "--no-grammar",
     "--totals-file", "none",
   ];
 }
@@ -912,6 +916,33 @@ const ROUTES = new Set([
 
 export function basaltRoute(method: string | undefined, url: string | undefined): boolean {
   return ROUTES.has(`${method ?? "GET"} ${(url ?? "").split("?")[0]}`);
+}
+
+/**
+ * Adapts a request to a Basalt started with --no-grammar. A tool marked `strict` would turn the
+ * faulty tool grammar back on for its request. An imposed JSON answer, refused without a grammar,
+ * is asked for as strict, which only constrains that answer. Both at once can't be: returns why.
+ */
+export function withoutGrammar(json: Record<string, any>): string | null {
+  const loosen = (tool: any): void => {
+    if (!tool || typeof tool !== "object") return;
+    delete tool.strict;
+    loosen(tool.function);
+    if (Array.isArray(tool.tools)) tool.tools.forEach(loosen);
+  };
+  const tools = Array.isArray(json.tools) ? json.tools : [];
+  tools.forEach(loosen);
+  // Chat completions, then the Responses API.
+  const chat = json.response_format;
+  const format = chat ?? json.text?.format;
+  if (format?.type !== "json_schema" && format?.type !== "json_object") return null;
+  if (tools.length > 0 && json.tool_choice !== "none") {
+    return "IA locale : avec le moteur Basalt, une réponse en JSON imposé et des outils ne vont pas dans la même demande. Retire l'un des deux, ou choisis un modèle llama.cpp.";
+  }
+  const spec = format.type === "json_object" ? { name: "json", schema: { type: "object" } } : chat ? format.json_schema : format;
+  if (chat) json.response_format = { type: "json_schema", json_schema: { ...spec, strict: true } };
+  else json.text = { ...json.text, format: { ...spec, type: "json_schema", strict: true } };
+  return null;
 }
 
 /** How each API ends a stream, and reports an error in it (Basalt's serve/handler*.py). */
