@@ -395,7 +395,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
             label="Mode streamer"
             hint={
               `${STREAMER_HINT[streamerMode]} Marche avec OBS, OBS Enhanced et Streamlabs. ` +
-              "Sur une RTX 4090 sous Windows, Muse 1.5 30B 24 Go, Swift Qwen4 24 Go et Mistral 5 Turbo ont en plus un profil renforcé (sauf en Budget VRAM)." +
+              "Sur une RTX 4090 sous Windows, Muse 1.5 30B 24 Go, Swift Qwen4 24 Go, Mistral 5 Turbo et Mistral 5 Strata ont en plus un profil renforcé (sauf en Budget VRAM)." +
               (s.streamer.pending ? "\nLe modèle chargé n'en tient pas encore compte : clique sur Appliquer." : "")
             }
             value={streamerMode}

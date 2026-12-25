@@ -340,7 +340,7 @@ New-Item -ItemType Directory -Force $DataDir, $defaultHome | Out-Null
 if ($DataDir -ne $defaultHome) {
   [IO.File]::WriteAllText($pointer, $DataDir, (New-Object Text.UTF8Encoding $false))
 } elseif (Test-Path $pointer) {
-  Remove-Item $pointer
+  Remove-Item -LiteralPath $pointer
 }
 
 # --- 4. Bun + Oh My Pi ------------------------------------------------------
@@ -381,7 +381,7 @@ $cli = Join-Path $agentDir "node_modules\@oh-my-pi\pi-coding-agent\dist\cli.js"
 $current = if (Test-Path $cli) { (Native { & $bun $cli --version }).Trim() } else { "" }
 if ($current -notmatch "^omp/$([regex]::Escape($OmpVersion))") {
   Write-Host "  Installation d'Oh My Pi $OmpVersion..."
-  if (Test-Path $agentDir) { Remove-Item -Recurse -Force $agentDir }
+  if (Test-Path -LiteralPath $agentDir) { Remove-Item -Recurse -Force -LiteralPath $agentDir }
   New-Item -ItemType Directory -Force $agentDir | Out-Null
   [IO.File]::WriteAllText((Join-Path $agentDir "package.json"), '{ "name": "capet-local-agent", "private": true }', (New-Object Text.UTF8Encoding $false))
   Native { & $bun add "@oh-my-pi/pi-coding-agent@$OmpVersion" --cwd $agentDir } | Out-Null

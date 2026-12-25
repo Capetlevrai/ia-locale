@@ -160,12 +160,18 @@ export default function contribute(server: PluginServerContext) {
     const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : modelFiles(model);
     if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
     dropReplaced(files);
-    const wanted = files.map((f) => ({ url: hfUrl(f), dest: engine.modelPath(f.localName), size: f.size, sha256: f.sha256 }));
+    // A file the user keeps elsewhere (.path pointer) is used where it is. Everything written goes to our own folder.
+    const wanted = files
+      .filter((f) => engine.modelPath(f.localName) === engine.ownModelPath(f.localName))
+      .map((f) => ({ url: hfUrl(f), dest: engine.ownModelPath(f.localName), size: f.size, sha256: f.sha256 }));
     const problem = diskSpaceProblem(wanted);
     if (problem) return { ok: false, message: problem };
 
     const launchModelJob = () => {
-      void startJob(`${part}:${model.id}`, part === "dflash" ? `DFlash ${model.label}` : model.label, wanted);
+      void startJob(`${part}:${model.id}`, part === "dflash" ? `DFlash ${model.label}` : model.label, wanted, async () => {
+        const gone = files.find((f) => !existsSync(engine.modelPath(f.localName)));
+        if (gone) throw new Error(`${gone.localName}, rangé hors du dossier d'IA locale, a disparu pendant le téléchargement : relance-le.`);
+      });
     };
 
     if (model.engine === "ortaria" && part === "model") {
@@ -263,7 +269,7 @@ export default function contribute(server: PluginServerContext) {
     const otherActive = (other: CatalogModel) =>
       other.main.localName !== model.main.localName &&
       (existsSync(engine.modelPath(other.main.localName)) ||
-        existsSync(`${engine.modelPath(other.main.localName)}.part`) ||
+        existsSync(`${engine.ownModelPath(other.main.localName)}.part`) ||
         isRunning(`model:${other.id}`));
     const draft = model.dflash?.localName;
     if (draft && !MODELS.some((other) => other.dflash?.localName === draft && otherActive(other))) names.push(draft);
@@ -340,6 +346,9 @@ export default function contribute(server: PluginServerContext) {
     return MCPS.filter((m) => values.mcp[m.id] ?? m.enabledByDefault);
   }
 
+  /** Settings a plan was made with and that are saved nowhere: its reload after a crash needs them. */
+  const testOverrides = new WeakMap<engine.EnginePlan, Partial<LocalSettings>>();
+
   /**
    * `overrides` lets the test API try other settings without touching the saved ones.
    * `modelId` is the model an agent asked for, when it is not the one saved in the settings.
@@ -375,6 +384,7 @@ export default function contribute(server: PluginServerContext) {
       );
     }
     const next = { ...engine.makePlan(model, exe, variant, values, revision, card, await detectStreamingApp()), notice };
+    if (Object.keys(overrides).length > 0) testOverrides.set(next, overrides);
     await engine.keepFallback(next);
     if (next.budgetMiB !== null) {
       const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
@@ -521,6 +531,8 @@ export default function contribute(server: PluginServerContext) {
 
   /** Counts the explicit stops: a load being prepared or retried meanwhile gives up. */
   let stops = 0;
+  /** Counts the loads started: a reload being prepared after a crash gives way to a newer choice. */
+  let loads = 0;
   const CANCELED = "Chargement annulé : le modèle a été arrêté.";
 
   /** Stop asked for by the user or by Paseo closing the plugin: also gives up the loads in progress or waiting. */
@@ -551,13 +563,23 @@ export default function contribute(server: PluginServerContext) {
     }
     // Loaded once more, with the RAM and the VRAM free now.
     const before = stops;
-    const replan = () => plan({}, of.model.id);
-    void replan()
-      .then((next) => startOrFallBack(next, replan, before))
-      .then(syncAgentConfig)
+    const asked = loads;
+    const overrides = testOverrides.get(of);
+    const replan = () => plan(overrides, of.model.id);
+    let started = 0;
+    const recover = async () => {
+      const next = await replan();
+      await engineOwned();
+      if (loads !== asked) return;
+      started = 1;
+      const served = await startNow(next, replan, before);
+      // A test run stays out of the agents' config here too.
+      if (!overrides) await syncAgentConfig(served);
+    };
+    void recover()
       .catch((error: unknown) => {
         // Stopped, or replaced by another load: nothing to hold back.
-        if (stops !== before || engine.engineStatus().state !== "error") return;
+        if (stops !== before || loads !== asked + started || engine.engineStatus().state !== "error") return;
         strataBlocked = error instanceof Error ? error.message : String(error);
         engine.engineStatus().error = strataBlocked;
       });
@@ -573,6 +595,7 @@ export default function contribute(server: PluginServerContext) {
   async function startNow(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>, before = stops): Promise<engine.EnginePlan> {
     assertActive();
     if (stops !== before) throw new Error(CANCELED);
+    const mine = ++loads;
     // This load replaces the engine: whatever waited for that one is void.
     if (!engine.isServing(next)) dropReload();
     try {
@@ -582,7 +605,7 @@ export default function contribute(server: PluginServerContext) {
       assertActive();
       const other = await replan();
       assertActive();
-      if (stops !== before || other.variant === next.variant) throw error;
+      if (stops !== before || loads !== mine || other.variant === next.variant) throw error;
       await engine.start(other);
       return other;
     }

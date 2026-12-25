@@ -140,12 +140,17 @@ export function modelPath(localName: string): string {
   return direct;
 }
 
+/** Where the plugin writes a model file. Never through a « .path » pointer: modelPath() is for reading only. */
+export function ownModelPath(localName: string): string {
+  return join(paths.models, localName);
+}
+
 /**
  * What the plugin itself wrote for a model file. Never what a « .path » pointer leads to: that
  * file is the user's, and stays when the model is deleted.
  */
 export function ownModelFiles(localName: string): string[] {
-  const direct = join(paths.models, localName);
+  const direct = ownModelPath(localName);
   return [direct, `${direct}.part`, `${direct}.path`].filter((file) => existsSync(file));
 }
 
@@ -997,8 +1002,11 @@ async function launch(
     // Cut short for another load: that one owns the status now, this is not an error.
     if (superseded()) return;
     if (status.state !== "stopped") {
+      const lost = strata && status.state === "ready";
       status.state = "error";
       status.error = `${processInfo.name} s'est arrêté (code ${code}). Voir ${join(paths.logs, logName)}`;
+      // The launcher itself died: same single reload, same limit, as when its engine does (stopDeadStrata).
+      if (lost && current) strataLost?.(current);
     }
   });
 
@@ -1066,7 +1074,7 @@ const STRATA_WATCH_MS = 3000;
 let strataLost: ((plan: EnginePlan) => void) | null = null;
 let strataCheck: Promise<void> | null = null;
 
-/** `listener` is called once Strata's engine died and its launcher was stopped: up to it to load again. */
+/** `listener` is called once Strata's engine or its launcher died, with nothing left running: up to it to load again. */
 export function onStrataLost(listener: (plan: EnginePlan) => void): void {
   strataLost = listener;
 }
@@ -1166,7 +1174,10 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
   const superseded = () => mine !== generation;
   return (async () => {
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
+    const strataBefore = !!current && isStrata(current.model);
     await stop();
+    // Without its job object, the engine of a launcher that died would keep the card and the RAM.
+    if (strataBefore) await stopStrataOrphans();
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     requestedKey = askedKey = planKey(plan);
     current = plan;
@@ -1440,6 +1451,26 @@ export function isReady(): boolean {
   return status.state === "ready" && child !== null && starting === null;
 }
 
+/** Strata's engines still running from our runtime folder. Only called while its launcher is stopped. */
+async function stopStrataOrphans(): Promise<void> {
+  if (!IS_WINDOWS) return;
+  const root = `${paths.runtime}\\`.replaceAll("'", "''");
+  const script =
+    `Get-CimInstance Win32_Process -Filter "Name='strata-nemochonk.exe'" | ` +
+    `Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${root}', [StringComparison]::OrdinalIgnoreCase) } | ` +
+    "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }";
+  await execCommand("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 15_000 }).catch(() => {});
+}
+
+/** Programs the plugin starts as an engine. */
+const ENGINE_PROGRAMS = ["llama-server.exe", "ds4-server.exe", "python.exe"];
+
+/** Is `exe` one of our engines, inside our runtime folder (not in a neighbour like « runtime-backup »)? */
+export function isOwnEngine(exe: string): boolean {
+  const path = exe.trim().toLowerCase();
+  return path.startsWith(`${paths.runtime.toLowerCase()}\\`) && ENGINE_PROGRAMS.includes(path.slice(path.lastIndexOf("\\") + 1));
+}
+
 /**
  * Kill a llama-server this plugin started before a daemon restart. Only the
  * PID we recorded, and only if it still runs our runtime: never touch other
@@ -1461,13 +1492,14 @@ export async function killOrphan(): Promise<void> {
         ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").ExecutablePath`],
         { timeout: 15_000 },
       );
-      if (stdout.trim().toLowerCase().startsWith(paths.runtime.toLowerCase())) {
+      if (isOwnEngine(stdout)) {
         await execCommand("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { timeout: 15_000 });
       }
+      await stopStrataOrphans();
     } else {
       // Full command line; it starts with the engine's path.
       const { stdout } = await execCommand("ps", ["-p", String(pid), "-o", "command="], { timeout: 15_000 });
-      if (stdout.trim().startsWith(paths.runtime)) process.kill(pid, "SIGKILL");
+      if (stdout.trim().startsWith(`${paths.runtime}/`)) process.kill(pid, "SIGKILL");
     }
   } catch {
     // Already gone.

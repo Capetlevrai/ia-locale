@@ -32,12 +32,12 @@ function Native([scriptblock]$block) {
 }
 function Find-Paseo {
   $cmd = Join-Path $env:LOCALAPPDATA "Programs\Paseo\resources\bin\paseo.cmd"
-  if (Test-Path $cmd) { return $cmd }
+  if (Test-Path -LiteralPath $cmd) { return $cmd }
   $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
     Where-Object { $_.DisplayName -like "Paseo*" -and $_.DisplayIcon } | Select-Object -First 1
   if ($entry) {
     $cmd = Join-Path (Split-Path ($entry.DisplayIcon -replace ',\d+$', '').Trim('"')) "resources\bin\paseo.cmd"
-    if (Test-Path $cmd) { return $cmd }
+    if (Test-Path -LiteralPath $cmd) { return $cmd }
   }
   return $null
 }
@@ -46,8 +46,8 @@ Write-Host "Désinstallation de l'IA locale pour Paseo" -ForegroundColor Cyan
 $defaultHome = Join-Path $env:LOCALAPPDATA "CapetLocal"
 $pointer = Join-Path $defaultHome "home.txt"
 $dataDir = $defaultHome
-if (Test-Path $pointer) {
-  $target = (Get-Content -Raw $pointer).Trim([char]0xFEFF, " ", "`r", "`n")
+if (Test-Path -LiteralPath $pointer) {
+  $target = (Get-Content -Raw -LiteralPath $pointer).Trim([char]0xFEFF, " ", "`r", "`n")
   if ($target) { $dataDir = $target }
 }
 Write-Host "  Dossier des données : $dataDir"
@@ -70,11 +70,11 @@ if ($paseo) {
   Native { & $paseo plugin remove $PluginId } | Out-Null
   Ok "Plugin retiré de Paseo"
 }
-if (Test-Path $config) {
+if (Test-Path -LiteralPath $config) {
   try {
-    $json = Get-Content -Raw -Encoding UTF8 $config | ConvertFrom-Json
+    $json = Get-Content -Raw -Encoding UTF8 -LiteralPath $config | ConvertFrom-Json
     if ($json.agents -and $json.agents.providers -and $json.agents.providers.PSObject.Properties[$PluginId]) {
-      Copy-Item $config "$config.capet-uninstall-$(Get-Date -Format yyyyMMdd-HHmmss).bak"
+      Copy-Item -LiteralPath $config "$config.capet-uninstall-$(Get-Date -Format yyyyMMdd-HHmmss).bak"
       $json.agents.providers.PSObject.Properties.Remove($PluginId)
       [IO.File]::WriteAllText($config, ($json | ConvertTo-Json -Depth 50), (New-Object Text.UTF8Encoding $false))
       Ok "Agent « IA locale » retiré de Paseo"
@@ -82,7 +82,7 @@ if (Test-Path $config) {
   } catch { Warn "Configuration de Paseo non modifiée : $($_.Exception.Message)" }
 }
 $settings = Join-Path $env:USERPROFILE ".paseo\plugin-settings\$PluginId"
-if (Test-Path $settings) { Remove-Item -Recurse -Force $settings }
+if (Test-Path -LiteralPath $settings) { Remove-Item -Recurse -Force -LiteralPath $settings }
 if ($paseo) { Native { & $paseo reload } | Out-Null }
 
 # 3. An engine of ours still running (Paseo closed while a model was loaded). Strata: its launcher
@@ -106,13 +106,18 @@ $freed = 0
 foreach ($name in "runtime", "plugin", "agent", "omp", "logs", "models") {
   if ($name -eq "models" -and $KeepModels) { continue }
   $dir = Join-Path $dataDir $name
-  if (-not (Test-Path $dir)) { continue }
-  $freed += (Get-ChildItem -Recurse -File -Force $dir -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-  try { Remove-Item -Recurse -Force $dir } catch { Warn "Dossier non supprimé (fichier ouvert ?) : $dir" }
+  if (-not (Test-Path -LiteralPath $dir)) { continue }
+  # A link to a folder the user keeps elsewhere: only the link goes.
+  if ((Get-Item -Force -LiteralPath $dir).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    try { [IO.Directory]::Delete($dir) } catch { Warn "Lien non supprimé : $dir" }
+    continue
+  }
+  $freed += (Get-ChildItem -Recurse -File -Force -LiteralPath $dir -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+  try { Remove-Item -Recurse -Force -LiteralPath $dir } catch { Warn "Dossier non supprimé (fichier ouvert ?) : $dir" }
 }
 foreach ($name in "state.json", "calibration.json", "contexts.json") {
   $file = Join-Path $dataDir $name
-  if (Test-Path $file) { Remove-Item -Force $file }
+  if (Test-Path -LiteralPath $file) { Remove-Item -Force -LiteralPath $file }
 }
 Ok ("Fichiers supprimés ({0:N1} Go libérés)" -f ($freed / 1GB))
 if ($KeepModels) {
@@ -121,10 +126,10 @@ if ($KeepModels) {
   foreach ($dir in @($dataDir, $defaultHome) | Select-Object -Unique) {
     foreach ($name in "home.txt", "uninstall.ps1", "Desinstaller.cmd") {
       $file = Join-Path $dir $name
-      if (Test-Path $file) { Remove-Item -Force $file -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $file) { Remove-Item -Force -LiteralPath $file -ErrorAction SilentlyContinue }
     }
     # Gone only when nothing else is left in it.
-    if ((Test-Path $dir) -and -not (Get-ChildItem -Force $dir)) { Remove-Item -Force $dir -ErrorAction SilentlyContinue }
+    if ((Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -Force -LiteralPath $dir)) { Remove-Item -Force -LiteralPath $dir -ErrorAction SilentlyContinue }
   }
 }
 

@@ -78,8 +78,14 @@ export interface StrataLaunch {
   gpu: number | null;
 }
 
+/** The launcher knows these weights by their file name: under another one, STRATA_RAM_KEEP_GIB would be ignored. */
+const KNOWN_WEIGHTS = /^nemochonk.*gsq-rco.*\.gguf$/i;
+
 /** Write the run config of this launch. Returns the launcher's arguments. */
 export function writeStrataConfig(launch: StrataLaunch, port: number): string[] {
+  if (!KNOWN_WEIGHTS.test(basename(launch.model))) {
+    throw new Error(`le fichier « ${basename(launch.model)} » doit garder son nom d'origine (NemoChonk…GSQ-RCO….gguf)`);
+  }
   const app = strataAppDir(launch.python);
   const engineDir = join(dirname(app), "engine");
   // The launcher looks for `tokenizer/tokenizer.json` next to the folder it converts into, and
