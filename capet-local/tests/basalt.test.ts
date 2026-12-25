@@ -251,7 +251,7 @@ describe("modèle de remplacement", () => {
     const free = findModel("muse-glimmer-1.5-30b-uncensored-basalt-16")!;
     const ask = (over: object) => basalt.servingModel(free, { card: card(), exe: null, models: MODELS, usable: () => true, ramGb: 32, eligible: true, ...over });
     expect(ask({}).model.id).toBe("muse-glimmer-1.5-30b-uncensored-16");
-    expect(() => ask({ usable: (m: CatalogModel) => m.id === "muse-glimmer-1.5-30b-16" })).toThrow(/Installe « Muse Glimmer 1\.5 30B non censuré — 16 Go/);
+    for (const eligible of [true, false]) expect(() => ask({ eligible, usable: (m: CatalogModel) => m.id === "muse-glimmer-1.5-30b-16" })).toThrow(/Installe « Muse Glimmer 1\.5 30B non censuré — 16 Go/);
     expect(() => basalt.servingModel(pack, { card: card({ vramTotalMiB: 12227 }), exe: "x", models: MODELS, usable: () => true, ramGb: 64, eligible: true })).toThrow(/Aucun modèle llama\.cpp/);
     expect(pack.description).toMatch(/Sans relais/);
   });

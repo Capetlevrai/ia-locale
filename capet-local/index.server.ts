@@ -174,6 +174,11 @@ export default function contribute(server: PluginServerContext) {
 
   /** A repaired engine gets a new chance at once. */
   const installBasalt = () => installBasaltRuntime().then(forgetBasaltFailures);
+  /** Why Basalt could not be installed, with what to install instead: a first install has nothing else. */
+  const sayInstead = (model: CatalogModel, error: string, card: GpuInfo | null) =>
+    error === "Annulé"
+      ? error
+      : `${error.replace(/[.\s]+$/, "")}. ${withoutBasalt(model, MODELS, card ? Math.round(card.vramTotalMiB / 1024) : 0, Math.round(totalmem() / 1024 ** 3))}`;
 
   /** `model`, or the llama.cpp one that replaces it when Basalt can't serve (basalt.ts). */
   async function serving(model: CatalogModel, values: LocalSettings): Promise<{ model: CatalogModel; notice?: string }> {
@@ -202,7 +207,9 @@ export default function contribute(server: PluginServerContext) {
       return await runtimeVariant(card);
     }
     if (isBasalt(selected) && basaltEligible(card)) {
-      await installBasalt();
+      await installBasalt().catch((error) => {
+        throw new Error(sayInstead(selected!, error instanceof Error ? error.message : String(error), card));
+      });
       return await runtimeVariant(card);
     }
     const wanted = await runtimeVariant(card);
@@ -929,7 +936,7 @@ export default function contribute(server: PluginServerContext) {
             if (modelJob?.state === "running") return modelJob;
             if (m.engine === "ortaria" || isBasalt(m)) {
               const rtJob = isBasalt(m) ? basaltRuntimeDownload() : ortariaRuntimeDownload();
-              if (rtJob?.state === "error" && rtJob.error !== "Annulé" && isBasalt(m)) return { ...rtJob, error: `${(rtJob.error ?? "").replace(/[.\s]+$/, "")}. ${withoutBasalt(m, MODELS, vramGb, ramGb)}` };
+              if (rtJob?.state === "error" && isBasalt(m)) return { ...rtJob, error: sayInstead(m, rtJob.error ?? "", card) };
               if (rtJob && (rtJob.state === "running" || rtJob.state === "error")) return rtJob;
             }
             return modelJob;

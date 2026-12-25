@@ -375,7 +375,8 @@ export function servingModel(
   const vramGb = o.card ? Math.round(o.card.vramTotalMiB / 1024) : 0;
   // Failed: the same model on the other engine. Never possible on this card: whatever serves here, best first.
   const own = standInsFor(model, o.models, vramGb, o.ramGb);
-  const others = eligible ? [] : o.models.filter((m) => (m.engine ?? "llama") === "llama" && !m.appleOnly && !own.includes(m));
+  // A pack that names its own stand-ins (uncensored) gets no other: not the original model by surprise.
+  const others = eligible || model.basalt?.standIns ? [] : o.models.filter((m) => (m.engine ?? "llama") === "llama" && !m.appleOnly && !own.includes(m));
   const onThisPc = [...own, ...others.filter((m) => vramGb >= m.minVramGb && o.ramGb >= (m.minRamGb ?? 0))];
   const fitting = onThisPc.filter((m) => o.fits?.(m) ?? true);
   const again = failed ? " Basalt sera réessayé au prochain démarrage de Paseo." : o.exe || !eligible ? "" : " Pour l'installer : « Moteur d'IA », dans IA locale.";
