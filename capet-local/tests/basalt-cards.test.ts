@@ -1,8 +1,11 @@
 // The models the page lists, card by card, through the whole plugin.
-import { card, fakeModel, HOME, llamaFor, pc, pluginBench, WINDOWS } from "./helpers";
+import { card, fakeModel, HOME, installFakeBasalt, llamaFor, pc, pluginBench, WINDOWS } from "./helpers";
 import { expect, test } from "bun:test";
 import { rmSync } from "node:fs";
+import { totalmem } from "node:os";
 import { join } from "node:path";
+import { BASALT_JOB } from "../server/basalt-install";
+import { startJob } from "../server/download";
 import { LocalSettingsSchema } from "../shared/settings";
 
 const { ask, gateway, llama, pack, rpc, settings, status } = await pluginBench();
@@ -21,12 +24,55 @@ test("cartes non prévues : Basalt n'apparaît nulle part, rien d'autre ne chang
   const stale = await ids({ driverMajor: 579 });
   const rtx50 = await ids({});
   for (const list of [old, amd, stale]) expect(list.all.some((id) => id.includes("basalt"))).toBe(false);
-  expect(rtx50.all.filter((id) => id.includes("basalt")).length).toBe(WINDOWS && process.arch === "x64" ? 4 : 0);
-  // An option: same list before it, same recommendation as without it.
+  expect(rtx50.all.filter((id) => id.includes("basalt")).length).toBe(WINDOWS && process.arch === "x64" ? 5 : 0);
   expect(rtx50.all.filter((id) => !id.includes("basalt"))).toEqual(stale.all);
-  expect(rtx50.recommended).toEqual(stale.recommended);
-  expect(rtx50.recommended.length).toBe(1);
-}, 20_000);
+  // 16 GB of VRAM and enough RAM: the tested pack is recommended, and first. Otherwise nothing moves.
+  const ram = Math.round(totalmem() / 1024 ** 3);
+  if (WINDOWS && process.arch === "x64" && ram >= 24) {
+    expect(rtx50.recommended).toEqual([pack.id]);
+    expect(rtx50.all[0]).toBe(pack.id);
+  } else expect(rtx50.recommended).toEqual(stale.recommended);
+  expect(stale.recommended.length).toBe(1);
+  // The other sizes of RTX 50 keep the recommendation they had, with or without Basalt.
+  for (const vramTotalMiB of [8151, 12227, 24463, 32607]) {
+    const now = await ids({ vramTotalMiB });
+    const before = await ids({ vramTotalMiB, driverMajor: 579 });
+    expect(now.recommended).toEqual(before.recommended);
+    expect(now.recommended.some((id) => id.includes("basalt"))).toBe(false);
+    expect(now.all[0]).toBe(before.all[0]);
+  }
+}, 40_000);
+
+test("première installation : le conseil suit la carte, le choix déjà fait ne bouge pas", async () => {
+  if (!WINDOWS || process.arch !== "x64") return;
+  rmSync(join(HOME, "models", pack.main.localName), { force: true });
+  pc.gpu = card();
+  await llamaFor(pc.gpu);
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  // Already on llama.cpp: a star elsewhere, and still the same model that serves.
+  settings.values = LocalSettingsSchema.parse({ modelId: llama.id });
+  expect(await (await ask({ model: "local" })).text()).toContain("[DONE]");
+  expect((await status()).engine).toMatchObject({ state: "ready", modelId: llama.id });
+  expect(settings.values.modelId).toBe(llama.id);
+  // Its engine fails to install and nothing else is there: says what to install.
+  const runtime = join(HOME, "runtime", "basalt-v0.11.0");
+  rmSync(runtime, { recursive: true, force: true });
+  const install = (error?: string) => startJob(BASALT_JOB, "Moteur Basalt", [], async () => {
+    if (error) throw new Error(error);
+  });
+  try {
+    await install("Réseau coupé.");
+    const { models } = await status();
+    const listed = models.find((m: any) => m.id === pack.id);
+    expect(listed.download.state).toBe("error");
+    expect(listed.download.error).toMatch(/^Réseau coupé\. Pour t'en passer : installe « Muse Glimmer 1\.5 30B — 16 Go/);
+    await install("Annulé");
+    expect((await status()).models.find((m: any) => m.id === pack.id).download.error).toBe("Annulé");
+  } finally {
+    await install();
+    await installFakeBasalt();
+  }
+}, 40_000);
 
 test("paquet déjà là, carte devenue incompatible : plus rien que la suppression", async () => {
   if (!WINDOWS || process.arch !== "x64") return;

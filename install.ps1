@@ -84,6 +84,11 @@ function Wait-Gateway([int]$seconds) {
   }
   return $null
 }
+# What the plugin answered with its error, or the plain HTTP error.
+function Get-ApiError($failure) {
+  try { $text = ($failure.ErrorDetails.Message | ConvertFrom-Json).error; if ($text) { return $text } } catch {}
+  $failure.Exception.Message
+}
 function Gb($bytes) { "{0:N1}" -f ($bytes / 1GB) }
 function Get-BunVersion([string]$exe) {
   if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { return $null }
@@ -467,17 +472,23 @@ Step 7 "Moteur et modèle"
 if ($NoModel) {
   Warn "Ignoré (option -NoModel) : choisis un modèle dans Paseo > IA locale."
 } else {
-  if (-not $status.runtime.installed) {
-    Write-Host "  Téléchargement du moteur llama.cpp..."
-    try { Invoke-RestMethod -Method Post "$Gateway/capet/install-runtime" -TimeoutSec 1800 | Out-Null } catch { Fail "Moteur non installé : $($_.Exception.Message)" }
-    $status = Get-Status
-  }
-  if (-not $status.runtime.installed) { Fail "Le moteur llama.cpp ne s'est pas installé. Relance l'installation." }
-  Ok "Moteur llama.cpp installé"
-
   $settings = Join-Path $env:USERPROFILE ".paseo\plugin-settings\$PluginId\local.json"
   $chosen = $null
   if (Test-Path -LiteralPath $settings) { try { $chosen = (Get-Content -Raw -Encoding UTF8 -LiteralPath $settings | ConvertFrom-Json).values.modelId } catch {} }
+  # First install where a Basalt model is recommended: its engine comes with it, llama.cpp is not needed.
+  $known = $status.models | Where-Object { $_.id -eq $chosen } | Select-Object -First 1
+  $first = $status.models | Where-Object { $_.tier -eq "recommended" } | Select-Object -First 1
+  $engineLater = (-not $known) -and $first -and ($first.id -like "*-basalt-*")
+  if (-not $engineLater) {
+    if (-not $status.runtime.installed) {
+      Write-Host "  Téléchargement du moteur ($($status.runtime.label))..."
+      try { Invoke-RestMethod -Method Post "$Gateway/capet/install-runtime" -TimeoutSec 1800 | Out-Null } catch { Fail "Moteur non installé : $(Get-ApiError $_)" }
+      $status = Get-Status
+    }
+    if (-not $status.runtime.installed) { Fail "Le moteur ($($status.runtime.label)) ne s'est pas installé. Relance l'installation." }
+    Ok "Moteur installé : $($status.runtime.label)"
+  }
+
   $model = $status.models | Where-Object { $_.id -eq $chosen } | Select-Object -First 1
   if (-not $model) { $model = $status.models | Where-Object { $_.tier -eq "recommended" } | Select-Object -First 1 }
   if (-not $model) {
@@ -554,8 +565,10 @@ if ($NoModel) {
     }
 
     Write-Host "  Chargement du modèle sur la carte graphique (une à deux minutes)..."
-    $e = Invoke-RestMethod -Method Post "$Gateway/capet/apply" -ContentType "application/json" -Body "{}" -TimeoutSec 1800
-    if ($e.state -ne "ready") { Fail "Le modèle ne s'est pas chargé : $($e.error) (journal : $DataDir\logs\llama-server.log)" }
+    try { $e = Invoke-RestMethod -Method Post "$Gateway/capet/apply" -ContentType "application/json" -Body "{}" -TimeoutSec 1800 } catch {
+      Fail "Le modèle ne s'est pas chargé : $(Get-ApiError $_)"
+    }
+    if ($e.state -ne "ready") { Fail "Le modèle ne s'est pas chargé : $($e.error) (journaux : $DataDir\logs)" }
     $visionText = if ($e.vision) { "avec la vision" } else { "sans la vision" }
     Ok ("Modèle chargé : {0}K de contexte, {1}" -f [math]::Round($e.ctx / 1024), $visionText)
     if ($e.notice) { Warn $e.notice }

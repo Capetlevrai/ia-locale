@@ -4,9 +4,9 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { LocalSettingsSchema } from "../shared/settings";
 import * as basalt from "../server/basalt";
-import { BASALT_AUTOMATIC, BASALT_RUNTIME, basaltEligible } from "../server/basalt-catalog";
+import { BASALT_RUNTIME, basaltEligible, basaltRecommended } from "../server/basalt-catalog";
 import { basaltDiskProblem, isBasaltEntry, uvEnv } from "../server/basalt-install";
-import { findModel, MODELS } from "../server/catalog";
+import { type CatalogModel, findModel, MODELS } from "../server/catalog";
 import { estimateCtx, makePlan, minBudgetMiB } from "../server/engine";
 
 const model = findModel("muse-glimmer-1.5-30b-basalt-16")!;
@@ -35,9 +35,9 @@ describe("éligibilité", () => {
 describe("catalogue", () => {
   const packs = MODELS.filter(basalt.isBasalt);
 
-  test("quatre paquets, en fin de liste, tous épinglés", () => {
-    expect(packs.length).toBe(4);
-    expect(MODELS.slice(-4)).toEqual(packs);
+  test("cinq paquets, en fin de liste, tous épinglés", () => {
+    expect(packs.length).toBe(5);
+    expect(MODELS.slice(-5)).toEqual(packs);
     for (const { main } of packs) {
       expect(main.sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(main.revision).toMatch(/^[0-9a-f]{40}$/);
@@ -52,13 +52,24 @@ describe("catalogue", () => {
     expect(packs.some((m) => others.has(m.main.localName))).toBe(false);
   });
 
-  test("option seulement ; un seul interrupteur le rend automatique", () => {
-    expect(BASALT_AUTOMATIC).toBe(false);
-    expect(basalt.rankBasalt(MODELS)).toEqual(MODELS);
-    expect(packs.some((m) => basalt.mayRecommend(m))).toBe(false);
-    expect(MODELS.filter((m) => !basalt.isBasalt(m)).every((m) => basalt.mayRecommend(m))).toBe(true);
-    expect(basalt.rankBasalt(MODELS, true).slice(0, 4)).toEqual(packs);
-    expect(basalt.mayRecommend(packs[0], true)).toBe(true);
+  test("conseillé sur Blackwell 16 Go avec assez de RAM, en option partout ailleurs", () => {
+    const pick = (changes: Parameters<typeof card>[0], ramGb = 32) => basaltRecommended(card(changes), ramGb, basaltEligible(card(changes), "win32", "x64"));
+    const best = "muse-glimmer-1.5-30b-basalt-16";
+    for (const vramTotalMiB of [15900, 16303, 16376, 16384]) expect(pick({ vramTotalMiB })).toBe(best);
+    expect(pick({}, 24)).toBe(best);
+    expect(pick({}, 23)).toBeNull();
+    for (const vramTotalMiB of [8151, 12227, 20470, 24463, 32607]) expect(pick({ vramTotalMiB })).toBeNull();
+    expect(pick({ computeCap: 8.9 })).toBeNull();
+    expect(pick({ driverMajor: 579 })).toBeNull();
+    expect(basaltRecommended(null, 64)).toBeNull();
+    // Not recommended: the catalogue as it is. Recommended: that pack alone moves to the front.
+    expect(basalt.rankBasalt(MODELS, null)).toEqual(MODELS);
+    expect(packs.some((m) => basalt.mayRecommend(m, null))).toBe(false);
+    const ranked = basalt.rankBasalt(MODELS, best);
+    expect(ranked[0].id).toBe(best);
+    expect(ranked.slice(1)).toEqual(MODELS.filter((m) => m.id !== best));
+    expect(packs.filter((m) => basalt.mayRecommend(m, best)).map((m) => m.id)).toEqual([best]);
+    expect(MODELS.filter((m) => !basalt.isBasalt(m)).every((m) => basalt.mayRecommend(m, best))).toBe(true);
   });
 });
 
@@ -236,6 +247,11 @@ describe("modèle de remplacement", () => {
   test("carte de 12 Go : aucun relais, c'est dit avant comme après", () => {
     const pack = findModel("muse-glimmer-1.5-30b-basalt-12")!;
     basalt.noteBasaltFailure(pack.id, "crash");
+    // Uncensored: its own stand-ins, never the censored ones by surprise.
+    const free = findModel("muse-glimmer-1.5-30b-uncensored-basalt-16")!;
+    const ask = (over: object) => basalt.servingModel(free, { card: card(), exe: null, models: MODELS, usable: () => true, ramGb: 32, eligible: true, ...over });
+    expect(ask({}).model.id).toBe("muse-glimmer-1.5-30b-uncensored-16");
+    for (const eligible of [true, false]) expect(() => ask({ eligible, usable: (m: CatalogModel) => m.id === "muse-glimmer-1.5-30b-16" })).toThrow(/Installe « Muse Glimmer 1\.5 30B non censuré — 16 Go/);
     expect(() => basalt.servingModel(pack, { card: card({ vramTotalMiB: 12227 }), exe: "x", models: MODELS, usable: () => true, ramGb: 64, eligible: true })).toThrow(/Aucun modèle llama\.cpp/);
     expect(pack.description).toMatch(/Sans relais/);
   });

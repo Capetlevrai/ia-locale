@@ -27,7 +27,7 @@ Le modèle de référence est Qwen4 35B-A3B, celui que le plugin conseille par d
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | b12977 | Oui | Oui | NVIDIA, AMD, Intel Arc, Mac | Oui | **Moteur du plugin** |
 | [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | v0.2.20-poly.10 (2026-12-04) | Oui, depuis cette version | Oui, vérifié ici | NVIDIA RTX 20 à 50 ; AMD compilé mais jamais lancé sur une carte ; Mac en bêta ; pas d'Intel Arc | Oui, RTX 4090 | Candidat « turbo » NVIDIA 16 Go, à revoir dans une ou deux versions |
 | [Strata](https://github.com/Niko1221/Strata) | v0.2.26 (2026-12-04) | Oui, depuis cette version | Annoncé pour les GGUF Unsloth (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS) ; conversion et Engram à vérifier | NVIDIA depuis les GTX 10, AMD RX 6000 à 9000, Intel Arc sous Linux, Mac | Non | **Prochain à mesurer** : le seul qui couvre presque le même matériel que llama.cpp |
-| [Basalt](https://github.com/jesdga95/basalt) | v0.11.0 | Oui (Qwen4, Muse Glimmer 1.5 et Mistral 5 Nano) | Non : pack `.basalt` dédié (`55,15 Gio` MXFP4+MXFP8 avec vision pour Mistral 5) | NVIDIA Blackwell uniquement (RTX 50 `sm_120`, DGX/RTX Spark `sm_121`) | Premiers chargements sur RTX 5080 Laptop | **En option sur RTX 50**, pour Muse Glimmer 1.5 (voir plus bas). Doc du projet, Mistral 5 : `268–447 tok/s` sur 5090, `79–143 tok/s` sur 5060 Ti |
+| [Basalt](https://github.com/jesdga95/basalt) | v0.11.0 | Oui (Qwen4, Muse Glimmer 1.5 et Mistral 5 Nano) | Non : pack `.basalt` dédié (`55,15 Gio` MXFP4+MXFP8 avec vision pour Mistral 5) | NVIDIA Blackwell uniquement (RTX 50 `sm_120`, DGX/RTX Spark `sm_121`) | Premiers chargements sur RTX 5080 Laptop | **Recommandé sur RTX 50 de 16 Go, en option sur les autres**, pour Muse Glimmer 1.5 (voir plus bas). Doc du projet, Mistral 5 : `268–447 tok/s` sur 5090, `79–143 tok/s` sur 5060 Ti |
 | [Maya](https://github.com/mw00/project-maya) | v1.1.94 (2026-12-04) | Non | Sans objet | Sans objet | Non | À surveiller seulement |
 | [Ortaria (`ds4-server`)](https://github.com/OrtariaCore/NemoChonk-3090) | Portage natif Windows CUDA `sm_89` (2026-12-21) | Non (spécialisé Mistral 5 / MoE) | Non : GGUF `Q3K-GPTQ` dédié (`45,68 Go`) + `hotlist.txt` | NVIDIA CUDA (Linux natif ; portage Windows compilé ici) | Oui, RTX 4090 (Mistral 5) | **Vainqueur absolu sur Mistral 5 (32 Go RAM)** : `105,8–134,5 tok/s`, 0 lecture SSD, pas de vision Mistral 5 |
 | [NInfer-all](https://github.com/iamwavecut/ninfer-all) | `2026-12-21.5` (Windows CUDA 13.4) | Oui (doc : `589,6 tok/s` médiane / `672,7` pic sur 4090) | Non : conteneur `.ninfer` v4 tout-en-un (`56,91 Go` MXFP4 pour Mistral 5) | NVIDIA Pascal → Blackwell (Windows + Linux, binaires officiels) | Oui, RTX 4090 (Mistral 5) | **Meilleur moteur complet (MXFP4 6/6 + Vision Pixtral overlay + LoRA)**, mais bridé à `17–25 tok/s` sur 32 Go RAM (requiert 64 Go+ RAM pour atteindre 100+ tok/s sur Mistral 5) |
@@ -197,10 +197,11 @@ des prompts, et s'il lui faut un Python à côté.
 
 ### Dans le plugin
 
-Basalt v0.11.0 est proposé **en option** pour Muse Glimmer 1.5 30B. llama.cpp reste le moteur
-par défaut : ces modèles n'apparaissent que sur une carte compatible, en fin de liste, et ne
-sont jamais recommandés d'office. Un seul réglage du code en ferait le choix automatique
-(`BASALT_AUTOMATIC`, dans `capet-local/server/basalt-catalog.ts`).
+Basalt v0.11.0 fait tourner Muse Glimmer 1.5 30B. Sur une carte Blackwell de **16 Go**, avec
+24 Go de RAM ou plus, le paquet 3,00 bits est le modèle **recommandé d'office**, et le moteur se
+télécharge avec lui. Un modèle déjà choisi ne change pas. Sur les autres cartes compatibles,
+ces paquets restent **en option**, en fin de liste, et llama.cpp garde sa recommandation. Tout
+se règle à un seul endroit (`BASALT_RECOMMENDED`, dans `capet-local/server/basalt-catalog.ts`).
 
 - **PC compatibles** : Windows x64, NVIDIA RTX 50 ou RTX PRO Blackwell (architecture CUDA
   12.0 exactement), pilote 580 ou plus récent. Le DGX/RTX Spark (12.1) n'est pas proposé.
@@ -218,9 +219,10 @@ sont jamais recommandés d'office. Un seul réglage du code en ferait le choix a
 | Carte | Paquet | Fichier | État |
 | --- | --- | ---: | --- |
 | 24 et 32 Go | STQ 3,50 bits | 16,4 Go | Non essayé par nous |
-| 16 Go | STQ 3,00 bits | 14,9 Go | Se charge, mesures en cours |
+| 16 Go | STQ 3,00 bits | 14,9 Go | **Recommandé.** Essayé sur RTX 5080 Laptop : réponses, outils, image, 64K rempli |
 | 16 Go, plus de marge | STQ 2,50 bits | 13,3 Go | Se charge, mesures en cours |
 | 12 Go | STQ 2,00 bits | 11,7 Go | Non essayé par nous |
+| 16 Go, non censuré | STQ 3,00 bits | 14,9 Go | En option, jamais conseillé. Paquet de `Temproll`, construit sur celui de 16 Go : 104 tenseurs de texte refaits, tout le reste identique à l'octet près (vérifié avec l'outil de Basalt) |
 
 Pour 24 et 32 Go, le paquet NVFP4 de Meta (17,98 Gio) a été écarté. Doc du projet : le STQ
 3,50 bits reste plus proche du modèle d'origine (divergence KL 0,0353 contre 0,0491) et prend
@@ -450,9 +452,9 @@ documentés dans [docs/MOTEURS-MISTRAL5.md](docs/MOTEURS-MISTRAL5.md).
 Résumé rapide sur RTX 4090 24 Go + Ryzen 7 9800X3D + 32 Go RAM (Windows 11, ctx=8192) :
 
 - **Ortaria natif Windows CUDA (ds4-server.exe, MTP-2, 6 700 experts VRAM)** — *mesuré ici* :
-  **99,2 tok/s** (CSV, TTFT  ,61 s), **101,8 tok/s** (story FR), **127,2 tok/s** (copy), chargement
+  **99,2 tok/s** (CSV, TTFT 0,61 s), **101,8 tok/s** (story FR), **127,2 tok/s** (copy), chargement
   complet en 17–20 s. Pas de vision Mistral 5. Optimisation CUDA approfondie en cours.
 - **NInfer-all (2026-12-21.5, Windows CUDA 13.4, .ninfer v4 MXFP4)** — *doc projet (mesure locale en cours)* :
-  binaire Windows officiel sans compilation, **MXFP4 natif**, **vision Pixtral en overlay ( ,1 Go VRAM)**,
+  binaire Windows officiel sans compilation, **MXFP4 natif**, **vision Pixtral en overlay (0,1 Go VRAM)**,
   **MTP-2 + lookup 8-gram**, **adaptateur LoRA OpenUncensored à la requête**, partage CPU AVX2 + GPU DMA.
   Annoncé sur RTX 4090 Linux à 101,9–119,7 tok/s (experts RAM, 136 tok/s avec AVX2) et 70,9–72,4 tok/s (disque).

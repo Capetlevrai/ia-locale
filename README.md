@@ -188,8 +188,8 @@ ne servent plus.
 Le plugin tourne sur llama.cpp, sauf Mistral 5 (Ortaria ou Strata) et Muse sur RTX 50 (Basalt). On suit et on mesure quatre moteurs (Strata, PolyStrata,
 Basalt, Maya) pour savoir si l'un d'eux mérite d'être proposé en option : compatibilité
 matérielle, mesures face à llama.cpp et prochains essais sont dans [MOTEURS.md](MOTEURS.md).
-Strata est proposé dans le plugin pour Mistral 5, et Basalt pour Muse sur les cartes RTX 50 ;
-les deux autres ne sont pas installés par le plugin.
+Strata est proposé dans le plugin pour Mistral 5. Basalt l'est pour Muse sur les cartes RTX 50, et
+recommandé sur celles de 16 Go. Les deux autres ne sont pas installés par le plugin.
 
 ## Mettre à jour, désinstaller
 

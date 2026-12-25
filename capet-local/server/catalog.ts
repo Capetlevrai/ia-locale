@@ -258,7 +258,7 @@ export interface CatalogModel {
   /** Inference engine backend (defaults to "llama" for llama-server; "ortaria" for ds4-server; "strata" for Strata; "basalt": basalt.ts). */
   engine?: "llama" | "ortaria" | "strata" | "basalt";
   /** Basalt pack: what it puts on the card, drafter included. Vision and drafter are in `main`. */
-  basalt?: { cardMiB: number };
+  basalt?: { cardMiB: number; standIns?: string[] };
   /** Ortaria (ds4-server) specific launch tuning for hybrid VRAM/RAM MoE streaming. */
   ortaria?: {
     cacheExperts: number;
@@ -555,7 +555,7 @@ const SWIFT_MMPROJ: HfFile = {
 
 const MUSE_GLIMMER_REVISION = "1491ead86f7115fd71108463163dbe4382e749d1";
 /** AtomicChat's abliterated Muse Glimmer 1.5 30B repo, pinned for exact size & SHA-256. */
-const MUSE_GLIMMER_UNCENSORED_REVISION = "be02fed9b4b2145d47068a2589e4cfcfef374b56";
+const MUSE_GLIMMER_UNCENSORED_REVISION = "e7a89419e5ef0e888720dd2eca9c7e76fdbfb9a2";
 const MUSE_GLIMMER_REASONING_TAGS = { start: " to=self<|message|>", end: "<|eom|>" };
 const MUSE_GLIMMER_SAMPLING = { temp: 1.0, topP: 0.95, topK: 64, minP: 0.0 };
 const MUSE_GLIMMER_COMPAT = { ...QWEN_COMPAT };
@@ -928,8 +928,8 @@ export const MODELS: CatalogModel[] = [
       repo: "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
       file: "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf",
       revision: MUSE_GLIMMER_UNCENSORED_REVISION,
-      size: 16935315808,
-      sha256: "bb4b690104688c195ea1ff9bc8eb8ba6db5fe8a5c8cd27a86df30193ed6365c9",
+      size: 16935316192,
+      sha256: "8550cacbb313e343263de526873a3b2300da712b92e7600be4e3b1301c7381a3",
       localName: "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf",
     },
     // Abliteration edits the language model refusal direction only: shares DFlash-2 & vision projector.
@@ -955,8 +955,8 @@ export const MODELS: CatalogModel[] = [
       repo: "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
       file: "Muse-Glimmer-1.5-30B-Uncensored-IQ3_XXS.gguf",
       revision: MUSE_GLIMMER_UNCENSORED_REVISION,
-      size: 11142406176,
-      sha256: "b4ffe46457d1746c25765d3e11732c4930bfbd653edaed261f45892078d55b12",
+      size: 11142406592,
+      sha256: "ea4ebcef8c4090f1680733495f98aff51dd2eb3728f2d6b9b34c7a1b1d3e81d9",
       localName: "Muse-Glimmer-1.5-30B-Uncensored-IQ3_XXS.gguf",
     },
     dflash: MUSE_GLIMMER_DFLASH,
@@ -1097,7 +1097,7 @@ export const MODELS: CatalogModel[] = [
     ompCompat: QWEN_COMPAT,
     reasoningEfforts: ["low", "high", "xhigh"],
   },
-  // --- Basalt, RTX 50 only: hidden on any other card, never recommended (BASALT_AUTOMATIC). ---
+  // --- Basalt, RTX 50 only: hidden on any other card, one of them recommended on 16 GB (BASALT_RECOMMENDED). ---
   ...basaltModels({
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,

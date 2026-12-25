@@ -25,8 +25,8 @@ import { streamerStatus, streamerWanted, toggledMode, type StreamerStatus } from
 import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ORTARIA_RUNTIME, ROCM, RUNTIME, STRATA_RUNTIME, type CatalogModel, type HfFile, type RuntimeVariant } from "./server/catalog";
 import { cancelJob, diskFree, diskSpaceProblem, hfUrl, isRunning, jobProgress, startJob } from "./server/download";
 import { cancelMtpPatch, isMtpPatchRunning, mtpPatchProgress, probeMtpState, startMtpPatchJob } from "./server/mtp-graft";
-import { isBasalt, mayRecommend, rankBasalt, servingModel, forgetBasaltFailures } from "./server/basalt";
-import { BASALT_RUNTIME, basaltEligible } from "./server/basalt-catalog";
+import { isBasalt, mayRecommend, rankBasalt, servingModel, forgetBasaltFailures, withoutBasalt } from "./server/basalt";
+import { BASALT_RUNTIME, basaltEligible, basaltRecommended } from "./server/basalt-catalog";
 import { basaltExe, basaltRuntimeDownload, cancelBasaltInstall, installBasaltRuntime } from "./server/basalt-install";
 import * as engine from "./server/engine";
 import { callsInFlight, gatewayError, recentCalls, startGateway, stopGateway } from "./server/gateway";
@@ -208,6 +208,11 @@ export default function contribute(server: PluginServerContext) {
 
   /** A repaired engine gets a new chance at once. */
   const installBasalt = () => installBasaltRuntime().then(forgetBasaltFailures);
+  /** Why Basalt could not be installed, with what to install instead: a first install has nothing else. */
+  const sayInstead = (model: CatalogModel, error: string, card: GpuInfo | null) =>
+    error === "Annulé"
+      ? error
+      : `${error.replace(/[.\s]+$/, "")}. ${withoutBasalt(model, MODELS, card ? Math.round(card.vramTotalMiB / 1024) : 0, Math.round(totalmem() / 1024 ** 3))}`;
 
   /** `model`, or the llama.cpp one that replaces it when Basalt can't serve (basalt.ts). */
   async function serving(model: CatalogModel, values: LocalSettings): Promise<{ model: CatalogModel; notice?: string }> {
@@ -240,7 +245,9 @@ export default function contribute(server: PluginServerContext) {
       return await runtimeVariant(card);
     }
     if (isBasalt(selected) && basaltEligible(card)) {
-      await installBasalt();
+      await installBasalt().catch((error) => {
+        throw new Error(sayInstead(selected!, error instanceof Error ? error.message : String(error), card));
+      });
       return await runtimeVariant(card);
     }
     const wanted = await runtimeVariant(card);
@@ -1233,7 +1240,8 @@ export default function contribute(server: PluginServerContext) {
       const neededMiB = Math.ceil((gpuMain + (m.mmproj?.size ?? 0) + (m.lora?.size ?? 0)) / (1024 * 1024)) + 2048;
       return card.vramTotalMiB >= neededMiB;
     };
-    const visibleModels = rankBasalt(MODELS).filter((m) => {
+    const basaltPick = basaltRecommended(card, ramGb);
+    const visibleModels = rankBasalt(MODELS, basaltPick).filter((m) => {
       if (isBasalt(m) && !basaltEligible(card) && values.modelId !== m.id && !modelInstalled(m)) return false;
       if (m.appleOnly && card?.vendor !== "apple" && values.modelId !== m.id && !modelInstalled(m)) return false;
       // Ortaria Turbo is shown only on eligible Windows x64 NVIDIA >= 24 GB VRAM / >= 32 GB RAM PCs
@@ -1243,7 +1251,7 @@ export default function contribute(server: PluginServerContext) {
       return true;
     });
     const fitsRecommended = (m: CatalogModel) => vramGb >= m.recommendedVramGb && ramOk(m) && appleUnifiedFits(m);
-    const recommendedModel = visibleModels.find((m) => mayRecommend(m) && fitsRecommended(m));
+    const recommendedModel = visibleModels.find((m) => mayRecommend(m, basaltPick) && fitsRecommended(m));
     const installedDrafts = new Set(MODELS.filter((m) => isBasalt(m) || m.dflash && existsSync(engine.modelPath(m.dflash.localName))));
     const dflash = (m: CatalogModel) => installedDrafts.has(m) &&
       (values.speculative === "dflash" || (values.speculative === "auto" && (isBasalt(m) || !!m.dflash?.defaultOn)));
@@ -1337,6 +1345,7 @@ export default function contribute(server: PluginServerContext) {
             if (modelJob?.state === "running") return modelJob;
             if (m.engine === "ortaria" || isBasalt(m)) {
               const rtJob = isBasalt(m) ? basaltRuntimeDownload() : ortariaRuntimeDownload();
+              if (rtJob?.state === "error" && isBasalt(m)) return { ...rtJob, error: sayInstead(m, rtJob.error ?? "", card) };
               if (rtJob && (rtJob.state === "running" || rtJob.state === "error")) return rtJob;
             }
             if (m.engine === "strata") {
