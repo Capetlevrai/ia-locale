@@ -55,7 +55,7 @@ let generation = 0;
 const ENGINE_KEY = randomBytes(24).toString("hex");
 
 export function engineKey(): string {
-  return ENGINE_KEY;
+  return basaltEngine.isBasalt(current?.model) ? basaltEngine.BASALT_KEY : ENGINE_KEY;
 }
 
 class Superseded extends Error {}
@@ -851,12 +851,13 @@ export function start(plan: EnginePlan): Promise<void> {
   if (starting && startingPlan && planKey(startingPlan) === planKey(plan)) return starting;
   const previous = starting;
   const mine = ++generation;
+  const stopsBefore = stops;
   startingPlan = plan;
   // Cut the load in progress short: its process exits and it sees it was superseded.
   if (previous && child) void terminate(child);
   const run = (previous ?? Promise.resolve())
     .catch(() => {})
-    .then(() => load(plan, mine))
+    .then(() => load(plan, mine, () => stops !== stopsBefore))
     // Cleared before the callers resume: they read isReady() right after.
     .finally(() => {
       if (starting === run) {
@@ -868,11 +869,11 @@ export function start(plan: EnginePlan): Promise<void> {
   return run;
 }
 
-function load(plan: EnginePlan, mine: number): Promise<void> {
+function load(plan: EnginePlan, mine: number, stopped: () => boolean): Promise<void> {
   const superseded = () => mine !== generation;
   return (async () => {
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
-    await stop();
+    await stop(false, true);
     await basaltEngine.settleBasalt();
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     requestedKey = planKey(plan);
@@ -905,7 +906,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     if (basaltEngine.isBasalt(plan.model)) {
       lastBasaltExit = null;
       await basaltEngine.loadBasalt({
-        plan, gpu: gpuInfo, freeMiB: freeBefore, streamingApp, port: ENGINE_PORT, key: ENGINE_KEY, modelFile: modelPath(plan.model.main.localName), status, superseded,
+        plan, gpu: gpuInfo, freeMiB: freeBefore, streamingApp, port: ENGINE_PORT, modelFile: modelPath(plan.model.main.localName), status, superseded, stopped,
         exitCode: () => lastBasaltExit,
         launch: (basalt) => launch(plan, 0, freeBefore, false, { args: [] }, "", superseded, undefined, !!streamingApp, null, false, basalt),
       });
@@ -1091,7 +1092,15 @@ export function cancelPendingStart(): void {
   startingPlan = null;
 }
 
-export async function stop(keepError = false): Promise<void> {
+/** Stops asked for from outside a load. Only Basalt's loads look at it. */
+let stops = 0;
+
+export async function stop(keepError = false, fromLoad = keepError): Promise<void> {
+  if (!fromLoad) {
+    stops++;
+    // Asked again after this, the same Basalt plan is a new load, not the one being stopped.
+    if (basaltEngine.isBasalt(startingPlan?.model)) startingPlan = null;
+  }
   const proc = child;
   child = null;
   if (!keepError) {

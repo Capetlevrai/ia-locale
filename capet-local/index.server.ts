@@ -180,7 +180,7 @@ export default function contribute(server: PluginServerContext) {
     if (!isBasalt(model)) return { model };
     const card = await gpu();
     const variant = card ? await runtimeVariant(card) : null;
-    return servingModel(model, { card, exe: basaltExe(), models: MODELS, usable: (m) => !!variant && modelInstalled(m) && !!findServerExe(variant) });
+    return servingModel(model, { card, exe: basaltExe(), models: MODELS, ramGb: Math.round(totalmem() / 1024 ** 3), usable: (m) => !!variant && modelInstalled(m) && !!findServerExe(variant) });
   }
 
   /** The engine for this card, and Vulkan with ROCm: it takes over when ROCm can't serve. */
@@ -503,6 +503,7 @@ export default function contribute(server: PluginServerContext) {
       });
       assertActive();
       if (other.variant === next.variant && other.model.id === next.model.id) throw error;
+      if (isBasalt(next.model) && engine.engineStatus().state === "stopped") throw error;
       await engine.start(other);
       return other;
     }
@@ -662,9 +663,11 @@ export default function contribute(server: PluginServerContext) {
     onListening() {
       orphanCleanup = engine.killOrphan();
     },
-    listModels() {
+    async listModels() {
       const live = engine.isReady() ? engine.currentPlan() : null;
-      return MODELS.filter(modelInstalled).map((model) => ({
+      const installed = MODELS.filter(modelInstalled);
+      const hideBasalt = installed.some(isBasalt) && !basaltEligible(await gpu());
+      return installed.filter((model) => !hideBasalt || !isBasalt(model)).map((model) => ({
         id: model.id,
         label: model.label,
         contextWindow: live?.model.id === model.id
@@ -824,9 +827,9 @@ export default function contribute(server: PluginServerContext) {
     });
     const fitsRecommended = (m: CatalogModel) => vramGb >= m.recommendedVramGb && ramOk(m) && appleUnifiedFits(m);
     const recommendedModel = visibleModels.find((m) => mayRecommend(m) && fitsRecommended(m));
-    const installedDrafts = new Set(MODELS.filter((m) => m.dflash && existsSync(engine.modelPath(m.dflash.localName))));
+    const installedDrafts = new Set(MODELS.filter((m) => isBasalt(m) || m.dflash && existsSync(engine.modelPath(m.dflash.localName))));
     const dflash = (m: CatalogModel) => installedDrafts.has(m) &&
-      (values.speculative === "dflash" || (values.speculative === "auto" && !!m.dflash?.defaultOn));
+      (values.speculative === "dflash" || (values.speculative === "auto" && (isBasalt(m) || !!m.dflash?.defaultOn)));
     // VRAM maths: a projector on the CPU costs none.
     const vision = (m: CatalogModel) =>
       values.vision &&
@@ -900,6 +903,7 @@ export default function contribute(server: PluginServerContext) {
           tier,
           ramTooLow: !hasRam,
           installed,
+          deleteOnly: isBasalt(m) && !basaltEligible(card),
           download: (() => {
             const modelJob = jobProgress(`model:${m.id}`);
             if (modelJob?.state === "running") return modelJob;
@@ -911,8 +915,8 @@ export default function contribute(server: PluginServerContext) {
           })(),
           features: {
             mtp: m.mtp,
-            dflash: !!m.dflash,
-            dflashLabel: m.dflash?.specType === "draft-dflash2" ? "DFlash-2" : "DFlash",
+            dflash: !!m.dflash || isBasalt(m),
+            dflashLabel: isBasalt(m) || m.dflash?.specType === "draft-dflash2" ? "DFlash-2" : "DFlash",
             vision: !!m.mmproj || isBasalt(m),
             forceVisionOnCpu: !!m.forceVisionOnCpu,
           },

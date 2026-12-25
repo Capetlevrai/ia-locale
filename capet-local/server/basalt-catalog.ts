@@ -44,7 +44,7 @@ const K = 1024;
 
 /**
  * The one table to tune. Ways to load a pack, best first: DFlash-2 comes before the context (it
- * makes answers 2 to 3 times faster), so it is only dropped at the end. basalt.ts leaves out
+ * makes answers faster), so it is only dropped at the end. basalt.ts leaves out
  * the steps the VRAM free at that moment can't hold, then tries at most MAX_TRIES.
  *
  * Measured on an RTX 5080 Laptop driving its own screen (15.3 GiB free, v0.11.0, int8, vision
@@ -164,7 +164,7 @@ export function basaltModels(family: Pick<CatalogModel, "sampling" | "ompCompat"
       id: "muse-glimmer-1.5-30b-basalt-12",
       label: "Muse Glimmer 1.5 30B Basalt — 12 Go",
       technical: technical("2,00"),
-      description: `Pour les RTX 50, avec le moteur Basalt. Très compressé : qualité en baisse. ${ONE_FILE} Non essayé par nous.`,
+      description: `Pour les RTX 50, avec le moteur Basalt. Très compressé : qualité en baisse. ${ONE_FILE} Sans relais : si Basalt ne démarre pas, aucun Muse Glimmer llama.cpp ne tient sur 12 Go. Non essayé par nous.`,
       main: stq("2.00bpw-Attn2.50", 11735059552, "6d146e1eaf01decb1660f032704699cd3129d6cff3f37e939eac5516821d038e"),
       recommendedVramGb: 12,
       minVramGb: 11,

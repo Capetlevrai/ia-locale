@@ -209,6 +209,8 @@ sont jamais recommandés d'office. Un seul réglage du code en ferait le choix a
   libres nécessaires pendant l'opération. Tout tient dans le dossier du moteur : ni
   administrateur, ni Python ou CUDA à installer, rien dans le registre ni dans le PATH. Les
   archives sont vérifiées par SHA-256, les paquets par le fichier de verrouillage de Basalt.
+  La version de Python est figée (3.14.11) : uv 0.14.0 porte son empreinte SHA-256 et refuse
+  une archive différente.
 - **Modèles** : paquets STQ de `florian862-art`, un seul fichier avec la vision et le décodeur
   spéculatif DFlash-2.
 
@@ -232,13 +234,16 @@ garde DFlash-2 en priorité et ne le coupe qu'en dernier.
 Chargements constatés sur un RTX 5080 Laptop 16 Go qui affiche aussi l'écran (15,3 Gio libres,
 conversation courte) :
 
-| Paquet | DFlash-2 | Contexte | VRAM laissée libre | Résultat |
+| Paquet | DFlash-2 | Contexte | Réserve demandée | Résultat |
 | --- | --- | ---: | ---: | --- |
 | 3,00 bits | oui | 64K | 300 Mio | **se charge, premier essai du plugin** |
 | 3,00 bits | oui | 32K | 512 Mio | se charge |
 | 3,00 bits | oui | 64K et 128K | 1 024 Mio | refusé |
 | 3,00 bits | non | 128K | 1 024 Mio | se charge |
 | 2,50 bits | oui | 64K et 128K | 1 024 Mio | se charge |
+
+La réserve est ce que le plugin demande au moteur de ne pas prendre, pas ce qui reste à la
+fin. Pour la première ligne : 300 Mio demandés, environ 1,5 Gio libres en fin d'essai court.
 
 Avec OBS ou Streamlabs ouvert, le plugin laisse 2 560 Mio libres. Sur 16 Go, cela coupe
 DFlash-2 et ramène le contexte à 32K, ou fait passer à llama.cpp. Ce réglage est prudent, pas
@@ -249,10 +254,20 @@ llama.cpp, contexte rempli, OBS en enregistrement, cartes de 12, 24 et 32 Go.
 
 ### Si Basalt ne peut pas servir
 
-Le plugin attend que Basalt soit arrêté et sa mémoire rendue, puis charge Muse Glimmer 1.5
-avec llama.cpp s'il est installé, et l'indique. Sinon il dit quoi installer. Basalt n'est
-réessayé qu'au prochain démarrage de Paseo. Une réponse déjà commencée n'est jamais relancée
-en silence : l'agent reçoit une erreur.
+Le plugin arrête Basalt et vérifie que chacun de ses processus a disparu, puis charge Muse
+Glimmer 1.5 avec llama.cpp s'il est installé, et l'indique. Sinon il dit quoi installer.
+Basalt n'est réessayé qu'au prochain démarrage de Paseo.
+
+- **Sans relais** : sur une carte de 12 Go, aucun Muse Glimmer llama.cpp ne tient. Le modèle
+  de 16 Go demande aussi 24 Go de RAM. Dans ces deux cas, il faut choisir un autre modèle.
+- **Un processus de Basalt survit**, ou Windows lui compte encore de la mémoire sur la carte :
+  aucun autre modèle n'est chargé, et le message dit quoi faire. Une mémoire prise par un autre
+  programme, un jeu par exemple, ne bloque pas.
+- **Le moteur s'arrête pendant une réponse** : elle n'est jamais relancée en silence, l'agent
+  reçoit une erreur. Le serveur de Basalt relancerait seul un moteur à la demande suivante, sans
+  option pour l'en empêcher (v0.11.0) : le plugin l'arrête avant.
+- **La carte ou le pilote ne convient plus** : les paquets déjà téléchargés ne sont plus
+  proposés, on peut seulement les supprimer.
 
 ### Processus
 

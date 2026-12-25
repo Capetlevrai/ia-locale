@@ -431,7 +431,7 @@ function ModelPicker({ theme, close, openScreen }: PluginPopoverProps) {
     <View style={{ padding: 6, minWidth: 260, gap: 2 }}>
       <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 10, paddingVertical: 6 }}>Modèle IA locale</Text>
       {s.models
-        .filter((m) => m.installed || m.tier !== "too_big")
+        .filter((m) => !m.deleteOnly && (m.installed || m.tier !== "too_big"))
         .map((m) => {
           const active = m.id === values.modelId;
           const dl = m.download;

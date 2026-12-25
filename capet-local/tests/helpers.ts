@@ -41,8 +41,35 @@ export function card(changes: Partial<GpuInfo> = {}): GpuInfo {
 }
 
 /** What the plugin sees of the PC. Tests change it as they go. */
-export const pc = { gpu: card() as GpuInfo | null, streaming: null as string | null, gpuReads: 0, onGpuRead: null as (() => void) | null };
+export const pc = {
+  gpu: card() as GpuInfo | null, streaming: null as string | null, gpuReads: 0, onGpuRead: null as (() => void) | null,
+  /** Windows refuses to stop anything. */
+  refuseKill: false,
+  /** MiB of the card Windows counts for each process of ours. */
+  held: 0,
+};
 
+// Nothing leaves this PC, whatever the code under test asks for.
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const { hostname } = new URL(input instanceof Request ? input.url : String(input));
+  if (hostname !== "127.0.0.1") throw new Error(`réseau interdit dans les tests : ${hostname}`);
+  return realFetch(input, init);
+}) as typeof fetch;
+mock.module("../server/update", () => ({ latestRelease: async () => null }));
+
+const sdk = { ...(await import("@getpaseo/plugin/server")) };
+mock.module("@getpaseo/plugin/server", () => ({
+  ...sdk,
+  execCommand: async (...call: Parameters<typeof sdk.execCommand>) => {
+    if (pc.refuseKill && call[0] === "taskkill.exe") throw new Error("Accès refusé");
+    return sdk.execCommand(...call);
+  },
+  terminateProcess: async (...call: Parameters<typeof sdk.terminateProcess>) => {
+    if (pc.refuseKill) throw new Error("Accès refusé");
+    return sdk.terminateProcess(...call);
+  },
+}));
 const realPaths = await import("../server/paths");
 mock.module("../server/paths", () => ({ ...realPaths, ENGINE_PORT, GATEWAY_PORT }));
 const realHardware = await import("../server/hardware");
@@ -53,6 +80,7 @@ mock.module("../server/hardware", () => ({
     pc.onGpuRead?.();
     return pc.gpu;
   },
+  processGpuMemory: async () => ({ dedicatedMiB: pc.held, sharedMiB: 0 }),
   detectStreamingApp: async () => pc.streaming,
   virtualMemory: async () => null,
   findOmp: async () => null,
@@ -185,10 +213,10 @@ export async function engineBench() {
   }, 60_000);
 
   beforeEach(async () => {
+    Object.assign(pc, { gpu: card(), streaming: null, onGpuRead: null, refuseKill: false, held: 0 });
     await engine.stop();
     await basalt.settleBasalt();
     basalt.forgetBasaltFailures();
-    Object.assign(pc, { gpu: card(), streaming: null, onGpuRead: null });
     order({});
   });
 
@@ -199,7 +227,7 @@ export async function engineBench() {
       engine.makePlan(model, basalt.isBasalt(model) ? basalt.basaltExe()! : llamaExe, "cuda-13.5", LocalSettingsSchema.parse({ modelId: model.id, ...over }), JSON.stringify(over), "nvidia", 16303),
     /** [context, reserve, drafts] of each start, in order. */
     tried: () => log("launcher").map(({ args }) => ["--max-context", "--vram-reserve-mib", "--spec"].map((name) => Number(args![args!.indexOf(name) + 1]))),
-    running: () => log().filter((e) => ["launcher", "server", "engine", "llama"].includes(e.role) && alive(e.pid)),
+    running: () => log().filter((e) => ["launcher", "trampoline", "server", "engine", "llama"].includes(e.role) && alive(e.pid)),
     loaded: () => until(() => log("engine").length > 0),
     /** The plugin has written down every process of the tree. */
     treeNoted: () => until(() => readFileSync(join(HOME, "state.json"), "utf8").includes("basaltTree")),

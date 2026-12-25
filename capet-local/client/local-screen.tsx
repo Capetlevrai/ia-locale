@@ -198,7 +198,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
           Le modèle choisi ici répond à tous tes agents IA locale. Son nom s'affiche dans le sélecteur de modèle de
           chaque agent, sous la zone de texte : pour en changer, c'est ici ou dans le panneau en bas à gauche.
         </Text>
-        {s.models.map((m) => {
+        {s.models.filter((m) => !m.deleteOnly).map((m) => {
           const running = m.download?.state === "running";
           const active = values.modelId === m.id;
           const tierLabel = m.ramTooLow ? "Demande au moins 32 Go de RAM" : TIER_HINT[m.tier];

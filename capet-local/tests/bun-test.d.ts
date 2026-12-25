@@ -7,6 +7,8 @@ declare module "bun:test" {
     toContain(value: unknown): void;
     toMatch(value: RegExp | string): void;
     toBeNull(): void;
+    toBeUndefined(): void;
+    toMatchObject(wanted: object): void;
     toBeLessThan(value: number): void;
     toBeGreaterThan(value: number): void;
     rejects: { toThrow(value?: RegExp | string): Promise<void> };

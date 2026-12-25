@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StringDecoder } from "node:string_decoder";
-import { basaltRoute, pipeBasalt } from "./basalt";
+import { BASALT_DIED, basaltRoute, pipeBasalt } from "./basalt";
 import { ENGINE_PORT, GATEWAY_PORT } from "./paths";
 import { nudge, shouldNudge, shouldStop, stopResponse, stopText, trailingRepeat } from "./loopguard";
 import { callStarted, callTimings, type CallHandle, type LlamaTimings } from "./stats";
@@ -13,13 +13,13 @@ import { callStarted, callTimings, type CallHandle, type LlamaTimings } from "./
  */
 export interface GatewayHooks {
   onListening(): void;
-  listModels(): Array<{
+  listModels(): Promise<Array<{
     id: string;
     label: string;
     contextWindow: number;
     vision: boolean;
     reasoningEfforts: string[] | null;
-  }>;
+  }>>;
   /**
    * Make sure the engine is ready, on `requested` when that is a downloaded model, and
    * return the model id it serves. `idle` tells when no call is in flight: a model swap
@@ -156,7 +156,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
 
   if (req.method === "GET" && req.url?.split("?")[0] === "/v1/models") {
     req.resume();
-    const data = hooks.listModels().map((model) => ({
+    const data = (await hooks.listModels()).map((model) => ({
       ...model,
       object: "model",
       created: 0,
@@ -310,7 +310,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
         proxyOrtariaChat(upstreamRes, res, hooks.onActivity, json?.stream === true);
         return;
       }
-      res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+      if (!isBasalt) res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
       const sniff = call ? timingsSniffer(call) : null;
       upstreamRes.on("data", (chunk: Buffer) => {
         hooks.onActivity();
@@ -318,8 +318,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
       });
       upstreamRes.on("end", () => sniff?.end());
       if (isBasalt) {
-        const onTimings = call && ((t: LlamaTimings) => callTimings(call, t));
-        endBasalt = pipeBasalt(upstreamRes, res, { chatStream: isCompletion && json?.stream === true && !!req.url?.includes("/chat/completions"), port: ENGINE_PORT, key: hooks.engineKey(), onTimings });
+        endBasalt = pipeBasalt(upstreamRes, res, req.url ?? "", call && ((t: LlamaTimings) => callTimings(call, t)));
         return;
       }
       upstreamRes.pipe(res);
@@ -329,7 +328,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
     release();
     if (endBasalt) return endBasalt();
     if (!res.headersSent) res.writeHead(502, { "content-type": JSON_TYPE });
-    res.end(JSON.stringify({ error: { message: error.message } }));
+    res.end(JSON.stringify({ error: { message: isBasalt ? BASALT_DIED : error.message } }));
   });
   // The agent was interrupted: stop the engine's generation too. On the response, not the
   // request: a request's "close" fires once its body is read, long before this point.

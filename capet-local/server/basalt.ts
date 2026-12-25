@@ -11,22 +11,28 @@
 // same way, so a Paseo that dies takes everything too (checked with Node 24 and the real
 // launcher). Not covered: a job Windows refused to assign, which Basalt ignores. So we stop
 // the tree by ourselves, on every exit, and look for an orphan at the next start.
+// The other way round, an engine that dies alone takes nothing with it: watchEngine().
 
 import { execCommand, terminateProcess } from "@getpaseo/plugin/server";
 import type { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { get, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect, createServer } from "node:net";
 import { join, sep } from "node:path";
+import { Transform } from "node:stream";
 import type { GpuInfo } from "../shared/rpc";
 import type { LocalSettings } from "../shared/settings";
 import { BASALT_AUTOMATIC, BASALT_STEPS, basaltEligible, DRAFTER_MIB, type BasaltStep } from "./basalt-catalog";
 import { basaltDir, basaltExe, cleanPythonEnv } from "./basalt-install";
 import type { CatalogModel, RuntimeVariant } from "./catalog";
 import type { EnginePlan } from "./engine";
-import { detectGpu } from "./hardware";
-import { IS_WINDOWS, paths } from "./paths";
+import { detectGpu, processGpuMemory } from "./hardware";
+import { ENGINE_PORT, IS_WINDOWS, paths } from "./paths";
 import type { LlamaTimings } from "./stats";
+
+/** Its own key: llama-server's shows in the list of processes, this one doesn't. */
+export const BASALT_KEY = randomBytes(24).toString("hex");
 
 export function isBasalt(model: Pick<CatalogModel, "engine"> | null | undefined): boolean {
   return model?.engine === "basalt";
@@ -333,7 +339,7 @@ const STAND_INS = ["muse-glimmer-1.5-30b-24", "muse-glimmer-1.5-30b-16"];
  */
 export function servingModel(
   model: CatalogModel,
-  o: { card: GpuInfo | null; exe: string | null; models: CatalogModel[]; usable(m: CatalogModel): boolean; eligible?: boolean },
+  o: { card: GpuInfo | null; exe: string | null; models: CatalogModel[]; usable(m: CatalogModel): boolean; ramGb: number; eligible?: boolean },
 ): { model: CatalogModel; notice?: string } {
   if (!isBasalt(model)) return { model };
   const failed = basaltFailed(model.id);
@@ -342,13 +348,14 @@ export function servingModel(
     : (failed ?? (o.exe ? null : "Le moteur Basalt n'est pas installé."));
   if (!why) return { model };
   const vramGb = o.card ? Math.round(o.card.vramTotalMiB / 1024) : 0;
-  const fitting = STAND_INS.map((id) => o.models.find((m) => m.id === id)).filter((m): m is CatalogModel => !!m && vramGb >= m.minVramGb);
+  const fitting = STAND_INS.map((id) => o.models.find((m) => m.id === id))
+    .filter((m): m is CatalogModel => !!m && vramGb >= m.minVramGb && o.ramGb >= (m.minRamGb ?? 0));
   const again = failed ? " Basalt sera réessayé au prochain démarrage de Paseo." : o.exe ? "" : " Pour l'installer : « Moteur d'IA », dans IA locale.";
   const standIn = fitting.find(o.usable);
   if (standIn) return { model: standIn, notice: `${why} « ${standIn.label} » (llama.cpp) sert à la place.${again}` };
   const wanted = fitting[0];
   throw new Error(
-    `${why} ${wanted ? `Installe « ${wanted.label} » et le moteur llama.cpp dans IA locale : ils prendront le relais.` : "Choisis un autre modèle dans IA locale."}${again}`,
+    `${why} ${wanted ? `Installe « ${wanted.label} » et le moteur llama.cpp dans IA locale : ils prendront le relais.` : "Aucun modèle llama.cpp équivalent ne tient sur ce PC : choisis-en un autre dans IA locale."}${again}`,
   );
 }
 
@@ -360,12 +367,13 @@ export interface BasaltLoad {
   freeMiB: number | null;
   streamingApp: string | null;
   port: number;
-  key: string;
   modelFile: string;
   status: { notice: string | null; error: string | null; state: string; speculative: string | null };
   /** One start, from spawn to ready (engine.ts, launch()). */
   launch(basalt: BasaltLaunch): Promise<"ok" | "memory" | "error">;
   superseded(): boolean;
+  /** Somebody asked for a stop since this load was asked for. */
+  stopped(): boolean;
   /** Exit code of the last launcher, when it ended by itself. */
   exitCode(): number | null;
 }
@@ -373,7 +381,7 @@ export interface BasaltLoad {
 /** What the user should know about the way the model was loaded, or null. */
 export function stepNotice(plan: Pick<EnginePlan, "model" | "speculative" | "ctx">, step: BasaltStep, streamingApp: string | null): string | null {
   const said: string[] = [];
-  if (!step.dflash && plan.speculative !== "none") said.push("le décodeur DFlash-2 est coupé (réponses 2 à 3 fois plus lentes)");
+  if (!step.dflash && plan.speculative !== "none") said.push("le décodeur DFlash-2 est coupé (réponses plus lentes)");
   if (step.ctx < (plan.ctx ?? 65536)) said.push(`contexte de ${Math.round(step.ctx / 1024)}K`);
   if (streamingApp) return `${[`${streamingApp} détecté : ${(step.reserveMiB / 1024).toFixed(1).replace(".", ",")} Gio de VRAM laissés libres`, ...said].join(", ")}.`;
   return said.length > 0 ? `Mémoire de la carte juste : ${said.join(", ")}.` : null;
@@ -391,6 +399,14 @@ export async function loadBasalt(l: BasaltLoad): Promise<void> {
     status.error = message;
     throw new Error(message);
   };
+  /** Stopped on request: neither a failure to remember, nor a reason to load llama.cpp. */
+  const halt = () => {
+    if (!l.stopped()) return;
+    status.state = "stopped";
+    status.error = null;
+    throw new Error("Chargement de Basalt arrêté.");
+  };
+  halt();
   if (!l.gpu || l.gpu.index < 0) return fail("Aucune carte NVIDIA détectée pour Basalt.");
   // Never stop that program, nor take it for our engine. Not a Basalt failure either.
   if (await portBusy(l.port)) return fail(portMessage(l.port));
@@ -409,46 +425,40 @@ export async function loadBasalt(l: BasaltLoad): Promise<void> {
   });
   const keyFile = join(paths.base, "basalt-key.txt");
   let kind: BasaltFailure = "crash";
-  /** Stopped on request while it loaded: neither a failure to remember, nor a reason to load llama.cpp. */
-  let stoppedOnRequest = false;
   for (const step of steps) {
+    // Right before each start: asked for while no process existed, a stop had nothing to end.
+    if (l.superseded()) return;
+    halt();
     status.state = "starting";
     status.error = null;
     const basalt: BasaltLaunch = {
       args: basaltArgs(plan, { ...step, modelFile: l.modelFile, keyFile, port: l.port, gpuIndex: l.gpu.index }),
       env: basaltEnv(),
       output: "",
-      started: (proc) => trackBasalt(proc, l.freeMiB),
+      started: (proc) => trackBasalt(proc, l.freeMiB, { modelId: plan.model.id, port: l.port, status, output: () => basalt.output }),
       ready: async (proc, timeoutMs) => {
-        const served = await waitBasaltReady(proc, { port: l.port, key: l.key, modelId: plan.model.id, timeoutMs }).catch((error) => {
-          stoppedOnRequest = tracked?.proc === proc && tracked.asked;
-          throw error;
-        });
-        void rememberTree(proc);
+        const served = await waitBasaltReady(proc, { port: l.port, key: BASALT_KEY, modelId: plan.model.id, timeoutMs });
+        void watchEngine(proc);
         return served;
       },
     };
     let outcome: "ok" | "memory" | "error";
     try {
-      writeFileSync(keyFile, `${l.key}\n`, { mode: 0o600 });
+      writeFileSync(keyFile, `${BASALT_KEY}\n`, { mode: 0o600 });
       outcome = await l.launch(basalt);
     } finally {
       // Read once, at start.
       rmSync(keyFile, { force: true });
     }
     if (l.superseded()) return;
-    if (outcome === "ok") {
+    if (outcome === "ok" && !l.stopped()) {
       status.notice = stepNotice(plan, step, l.streamingApp) ?? status.notice;
       if (!step.dflash) status.speculative = "none";
       return;
     }
     await settleBasalt();
     if (l.superseded()) return;
-    if (stoppedOnRequest) {
-      status.state = "stopped";
-      status.error = null;
-      throw new Error("Chargement de Basalt arrêté.");
-    }
+    halt();
     if (status.error === portMessage(l.port)) return fail(status.error);
     kind = basaltFailure(basalt.output, l.exitCode(), status.error ?? "");
     if (kind !== "context" && kind !== "memory") break;
@@ -459,20 +469,36 @@ export async function loadBasalt(l: BasaltLoad): Promise<void> {
 
 // --- processes -------------------------------------------------------------
 
+/** What is watched and reported while a launcher runs. */
+export interface BasaltRun {
+  modelId: string;
+  port: number;
+  status: { state: string; error: string | null };
+  /** The end of what the engine printed. */
+  output(): string;
+}
+
 interface Tracked {
   proc: ChildProcess;
   /** Free VRAM before the launch. */
   baselineMiB: number | null;
+  run: BasaltRun | null;
   tree: Set<number>;
-  /** Somebody asked for the stop: it did not end by itself. */
-  asked: boolean;
+  /** The second basalt.exe: it computes and holds the VRAM. Known once the model is ready. */
+  enginePid: number | null;
+  watch: ReturnType<typeof setInterval> | null;
+  died: boolean;
   stopping: Promise<void> | null;
+  /** Why the last stop is not complete: nothing else may be loaded. */
+  problem: string | null;
 }
 
 let tracked: Tracked | null = null;
 
-export function trackBasalt(proc: ChildProcess, baselineMiB: number | null): void {
-  const mine: Tracked = { proc, baselineMiB, tree: new Set(proc.pid ? [proc.pid] : []), asked: false, stopping: null };
+export function trackBasalt(proc: ChildProcess, baselineMiB: number | null, run: BasaltRun | null = null): void {
+  const mine: Tracked = {
+    proc, baselineMiB, run, tree: new Set(proc.pid ? [proc.pid] : []), enginePid: null, watch: null, died: false, stopping: null, problem: null,
+  };
   tracked = mine;
   // The launcher ended by itself: nothing of its tree may keep the VRAM.
   proc.once("exit", () => void takeDown(mine));
@@ -482,9 +508,12 @@ export function isBasaltProcess(proc: ChildProcess): boolean {
   return tracked?.proc === proc;
 }
 
-/** Processes running from the engine's folder (its Python lives there too), as [pid, parent]. */
-async function processesIn(dir: string): Promise<[number, number][]> {
-  if (!IS_WINDOWS) return [];
+/** [pid, parent, image name] */
+type Row = [number, number, string?];
+
+/** Processes running from the engine's folder (its Python lives there too). Null when Windows won't list them. */
+async function processesIn(dir: string): Promise<Row[] | null> {
+  if (!IS_WINDOWS) return null;
   try {
     // Through a junction, Windows gives some of them the link's path and Python the real one.
     // The folders go through the environment: no quoting, whatever their names hold.
@@ -493,21 +522,21 @@ async function processesIn(dir: string): Promise<[number, number][]> {
       "powershell.exe",
       [
         "-NoProfile", "-NonInteractive", "-Command",
-        "Get-CimInstance Win32_Process | Where-Object { $path = $_.ExecutablePath; $path -and ($env:CAPET_BASALT_DIRS.Split('|') | Where-Object { $path.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) } | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }",
+        "Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $path = $_.ExecutablePath; $path -and ($env:CAPET_BASALT_DIRS.Split('|') | Where-Object { $path.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) } | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.Name)\" }",
       ],
       { timeout: 15_000, env: { ...process.env, CAPET_BASALT_DIRS: dirs } },
     );
-    return stdout.trim().split(/\r?\n/).map((line) => line.split(" ").map(Number) as [number, number]).filter(([pid]) => pid > 0);
+    return stdout.trim().split(/\r?\n/).map((line) => line.split(" ")).map(([pid, parent, name]): Row => [Number(pid), Number(parent), name]).filter(([pid]) => pid > 0);
   } catch {
-    return [];
+    return null;
   }
 }
 
 /** Every Basalt process running from our copy, ours or not. */
-export const basaltProcesses = () => processesIn(basaltDir());
+export const basaltProcesses = async () => (await processesIn(basaltDir())) ?? [];
 
 /** Those of `rows` that are, or descend from, one of `roots`. Nothing else is ever ours to stop. */
-export function treeOf(rows: [number, number][], roots: Iterable<number>): number[] {
+export function treeOf(rows: Row[], roots: Iterable<number>): number[] {
   const known = new Set(roots);
   const found = new Set<number>();
   for (let grew = true; grew; ) {
@@ -522,12 +551,13 @@ export function treeOf(rows: [number, number][], roots: Iterable<number>): numbe
   return [...found];
 }
 
+/** Access refused means it exists: Windows answers so for a process that is still closing. */
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
@@ -535,29 +565,40 @@ async function until(done: () => boolean, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (!done()) {
     if (Date.now() > deadline) return false;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await pause(100);
   }
   return true;
 }
 
-/** Stop these processes and the ones they started, and wait until they are gone. */
-async function killTree(roots: Iterable<number>, dir: string): Promise<void> {
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Stop these processes and the ones they started. Returns every one it aimed at, for the
+ * caller to check: taskkill's own answer proves nothing. Null when Windows won't list them.
+ */
+async function killTree(roots: Iterable<number>, dir: string): Promise<Set<number> | null> {
   const known = new Set(roots);
-  let pids = treeOf(await processesIn(dir), known);
-  for (let round = 0; round < 2 && pids.length > 0; round++) {
+  const ours = new Set<number>();
+  for (let round = 0; round < 2; round++) {
+    // In our folder, so ours: a number Windows gave to another program since is not.
+    const rows = await processesIn(dir);
+    if (!rows) return round === 0 ? null : ours;
+    const pids = treeOf(rows, known);
+    if (pids.length === 0) break;
+    for (const pid of pids) known.add(pid), ours.add(pid);
     await execCommand("taskkill.exe", ["/T", "/F", ...pids.flatMap((pid) => ["/PID", String(pid)])], { timeout: 10_000 }).catch(() => {});
     if (await until(() => !pids.some(alive), 4000)) break;
-    for (const pid of pids) known.add(pid);
-    // Still in our folder, so still ours: a number Windows gave to another program is not.
-    pids = treeOf(await processesIn(dir), known);
   }
+  return ours;
 }
 
 /** Note the whole tree once it is up: a server whose launcher died can still be told from the rest. */
-async function rememberTree(proc: ChildProcess): Promise<void> {
-  const mine = tracked;
-  if (!mine || mine.proc !== proc || !proc.pid) return;
-  for (const pid of treeOf(await processesIn(basaltDir()), [proc.pid])) mine.tree.add(pid);
+async function rememberTree(mine: Tracked): Promise<void> {
+  const { proc } = mine;
+  if (!proc.pid) return;
+  const rows = (await processesIn(basaltDir())) ?? [];
+  for (const pid of treeOf(rows, [proc.pid])) mine.tree.add(pid);
+  mine.enginePid = rows.find(([pid, , name]) => pid !== proc.pid && mine.tree.has(pid) && name?.toLowerCase() === "basalt.exe")?.[0] ?? null;
   if (tracked !== mine || mine.stopping || gone(proc)) return;
   try {
     writeFileSync(paths.state, JSON.stringify({ enginePid: proc.pid, basaltTree: [...mine.tree] }));
@@ -566,48 +607,122 @@ async function rememberTree(proc: ChildProcess): Promise<void> {
   }
 }
 
+/** Whether Basalt's server says its engine is gone. False when it doesn't answer: its own death ends the launcher. */
+async function serverLostEngine(port: number): Promise<boolean> {
+  const health = (await getJson(port, "/health")) as Health | null;
+  return health?.service === "basalt" && health.loaded === false;
+}
+
+/**
+ * Follow the engine itself. When it alone dies, Basalt's server stays up and starts another
+ * one at the next request (v0.11.0 has no option against it): the launcher never ends.
+ */
+async function watchEngine(proc: ChildProcess): Promise<void> {
+  const mine = tracked;
+  if (!mine?.run || mine.proc !== proc) return;
+  const { run } = mine;
+  await rememberTree(mine);
+  if (tracked !== mine || mine.stopping) return;
+  let asking = false;
+  mine.watch = setInterval(async () => {
+    if (asking || run.status.state !== "ready") return;
+    asking = true;
+    const lost = mine.enginePid === null ? await serverLostEngine(run.port) : !alive(mine.enginePid);
+    asking = false;
+    if (lost) engineDied(mine);
+  }, 500);
+  mine.watch.unref();
+}
+
+/** The engine died in service: remember it, and take the rest down before the server starts another. */
+function engineDied(mine: Tracked): void {
+  if (mine.died || mine.stopping || !mine.run) return;
+  mine.died = true;
+  const { status, modelId, output } = mine.run;
+  status.state = "error";
+  status.error = `${noteBasaltFailure(modelId, basaltFailure(output(), null))} Voir ${join(paths.logs, "basalt.log")}`;
+  void takeDown(mine);
+}
+
+/** An answer went wrong: is it because the engine is gone? Acts on it at once if so. */
+async function lostEngine(): Promise<boolean> {
+  const mine = tracked;
+  if (!mine?.run) return false;
+  // Windows and Basalt take a moment to notice.
+  for (let i = 0; i < 5; i++) {
+    if (i > 0) await pause(150);
+    if (mine.stopping) return true;
+    if ((mine.enginePid !== null && !alive(mine.enginePid)) || (await serverLostEngine(mine.run.port))) {
+      engineDied(mine);
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Stop Basalt: every process of its tree gone, then its VRAM back. Asked twice, waits for the same stop. */
 export function stopBasalt(proc: ChildProcess): Promise<void> {
   const mine = tracked;
-  if (!mine || mine.proc !== proc) return terminateProcess(proc);
-  mine.asked = true;
-  return takeDown(mine);
+  return mine?.proc === proc ? takeDown(mine) : terminateProcess(proc);
 }
 
+/** Never rejects: what is left is told in `problem` and in the status, and the next call tries again. */
 function takeDown(mine: Tracked): Promise<void> {
-  const { proc } = mine;
   mine.stopping ??= (async () => {
-    await killTree(mine.tree, basaltDir());
+    const { proc } = mine;
+    if (mine.watch) clearInterval(mine.watch);
+    mine.problem = null;
+    const ours = (await killTree(mine.tree, basaltDir())) ?? new Set(mine.tree);
     // Nothing found that way (PowerShell blocked): the SDK stops the tree from its root.
     if (!gone(proc)) {
       await terminateProcess(proc).catch(() => {});
       if (!(await until(() => gone(proc), 5000))) proc.kill("SIGKILL");
     }
-    await vramBack(mine.baselineMiB);
+    await until(() => ![...ours].some(alive), 2000);
+    const left = [...ours].filter(alive);
+    if (left.length > 0) {
+      mine.problem = `Basalt n'a pas pu être arrêté en entier (processus ${left.join(", ")}) et occupe encore la carte : aucun autre modèle n'est chargé. Termine-le dans le Gestionnaire des tâches ou redémarre le PC, puis réessaie.`;
+    } else if (!(await vramBack(mine.baselineMiB, mine.enginePid === null ? [...ours] : [mine.enginePid]))) {
+      mine.problem = "Basalt est arrêté, mais Windows n'a pas encore rendu sa mémoire de la carte : aucun autre modèle n'est chargé. Réessaie dans un instant, ou redémarre le PC.";
+    }
+    if (mine.problem === null) return;
+    mine.stopping = null;
+    if (mine.run) Object.assign(mine.run.status, { state: "error", error: mine.problem });
   })();
   return mine.stopping;
 }
 
-/** Wait for the last Basalt, if any, to be entirely gone. Another engine must not load before. */
+/** Wait for the last Basalt, if any, to be entirely gone. Another engine must not load before: throws if it isn't. */
 export async function settleBasalt(): Promise<void> {
   const mine = tracked;
   if (!mine) return;
-  await stopBasalt(mine.proc);
+  await takeDown(mine);
+  if (mine.problem !== null) throw new Error(mine.problem);
   if (tracked === mine) tracked = null;
 }
 
-/** The driver frees the memory a moment after the process: back to what was free before, or no longer moving. */
-async function vramBack(baselineMiB: number | null): Promise<void> {
-  if (baselineMiB === null) return;
+/**
+ * The driver frees the memory a moment after the process: wait until what was free before is
+ * free again, or no longer moves. Staying low is no proof against us, a game may have taken it:
+ * false only when Windows still counts memory on the card for one of our `pids`.
+ */
+async function vramBack(baselineMiB: number | null, pids: number[]): Promise<boolean> {
+  if (baselineMiB === null) return true;
   let last = -1;
   let still = 0;
   for (let i = 0; i < 16 && still < 3; i++) {
     const free = (await detectGpu())?.vramFreeMiB;
-    if (free === undefined || free >= baselineMiB - 512) return;
+    if (free === undefined || free >= baselineMiB - 512) return true;
     still = Math.abs(free - last) <= 32 ? still + 1 : 0;
     last = free;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await pause(500);
   }
+  for (let i = 0; i < 3; i++) {
+    if (i > 0) await pause(1000);
+    const used = await Promise.all(pids.map((pid) => processGpuMemory(pid)));
+    if (!used.some((u) => u && u.dedicatedMiB > 256)) return true;
+  }
+  return false;
 }
 
 /** Basalt left behind by a plugin that died: only the processes it recorded, and only those of our engine folder. */
@@ -641,60 +756,138 @@ export function basaltRoute(method: string | undefined, url: string | undefined)
   return ROUTES.has(`${method ?? "GET"} ${(url ?? "").split("?")[0]}`);
 }
 
+/** How each API ends a stream, and reports an error in it (Basalt's serve/handler*.py). */
+interface Protocol {
+  done: RegExp;
+  failed: RegExp;
+  body(message: string): object;
+  event(message: string): string;
+}
+
+const openai = (message: string) => ({ error: { type: "server_error", message } });
+const anthropic = (message: string) => ({ type: "error", error: { type: "api_error", message } });
+/** Chat and plain completions. */
+const CHUNKS: Protocol = {
+  done: /^data: ?\[DONE\]/m,
+  failed: /^data: ?\{"error"/m,
+  body: openai,
+  event: (message) => `data: ${JSON.stringify(openai(message))}\n\n`,
+};
+const PROTOCOLS: Record<string, Protocol> = {
+  "/v1/messages": {
+    done: /^event: ?message_stop/m,
+    failed: /^event: ?error/m,
+    body: anthropic,
+    event: (message) => `event: error\ndata: ${JSON.stringify(anthropic(message))}\n\n`,
+  },
+  "/v1/responses": {
+    done: /^event: ?response\.(completed|incomplete)/m,
+    failed: /^event: ?(response\.failed|error)/m,
+    body: openai,
+    event: (message) => `event: error\ndata: ${JSON.stringify({ type: "error", code: "server_error", message, param: null })}\n\n`,
+  },
+};
+
+export const BASALT_DIED = "IA locale : le moteur s'est arrêté pendant la réponse. Relance ta demande.";
+
 /**
- * Forward a Basalt answer. Two differences with llama-server:
+ * Forward a Basalt answer. Three differences with llama-server:
  * - its `timings` only come with the last chunk, so the running count is read from /slots
  *   (`onTimings`, the live tok/s counter);
- * - it closes the connection at the end of a stream, so an engine that dies half-way looks
- *   like a finished answer: a chat stream without its [DONE] ends with an error instead.
- *   Never replayed: the agent may have acted on the first half.
+ * - it closes the connection at the end of a stream, so an engine that dies half-way can look
+ *   like a finished answer: a stream without its protocol's last event ends with an error;
+ * - its server outlives its engine, reports the error, closes the stream properly and would
+ *   start another engine: that error is replaced by ours, and Basalt is stopped.
+ * Never replayed: the agent may have acted on the first half.
  * Returns what to call when the connection to the engine breaks.
  */
-export function pipeBasalt(
-  upstream: IncomingMessage,
-  res: ServerResponse,
-  o: { chatStream: boolean; port: number; key: string; onTimings: ((t: LlamaTimings) => void) | null },
-): () => void {
-  const watch = o.chatStream && upstream.statusCode === 200;
-  let tail = "";
-  let finished = false;
-  let ended = false;
-  const poll = watch && o.onTimings ? setInterval(() => void readSlot(), 500) : null;
+export function pipeBasalt(upstream: IncomingMessage, res: ServerResponse, path: string, onTimings: ((t: LlamaTimings) => void) | null): () => void {
+  const route = path.split("?")[0];
+  const protocol = PROTOCOLS[route] ?? CHUNKS;
+  const status = upstream.statusCode ?? 502;
+  const stream = status === 200 && !!upstream.headers["content-type"]?.includes("text/event-stream");
+  /** An event not complete yet; for a 5xx, the whole body. */
+  let held = "";
+  /** The last event went by. */
+  let done = false;
+  /** Our error was sent: nothing may follow. */
+  let failed = false;
+  let counted = false;
+
+  const out = new Transform({
+    transform(chunk: Buffer, _encoding, next) {
+      if (!stream && status < 500) return next(null, chunk);
+      held += chunk.toString("latin1");
+      if (!stream) return next();
+      void events().then(() => next(), next);
+    },
+    flush(next) {
+      void finish().then(() => next(), next);
+    },
+  });
+  async function events(): Promise<void> {
+    for (let end; !failed && (end = held.indexOf("\n\n")) >= 0; ) {
+      const event = held.slice(0, end + 2);
+      held = held.slice(end + 2);
+      await take(event);
+    }
+  }
+  async function take(event: string): Promise<void> {
+    if (event.includes('"timings"')) counted = true;
+    const error = protocol.failed.test(event);
+    if (error && (await lostEngine())) return fail();
+    if (error || protocol.done.test(event)) done = true;
+    out.push(Buffer.from(event, "latin1"));
+  }
+  function fail(): void {
+    failed = true;
+    out.push(protocol.event(BASALT_DIED));
+  }
+  async function finish(): Promise<void> {
+    if (!stream) {
+      if (status < 500) return;
+      const lost = await lostEngine();
+      const body = lost ? Buffer.from(JSON.stringify(protocol.body(BASALT_DIED))) : Buffer.from(held, "latin1");
+      const { "transfer-encoding": _, ...headers } = upstream.headers;
+      res.writeHead(status, { ...headers, "content-type": lost ? "application/json; charset=utf-8" : headers["content-type"], "content-length": String(body.length) });
+      out.push(body);
+      return;
+    }
+    // Some servers leave out the blank line after the last event.
+    if (!failed && protocol.done.test(held)) await take(held);
+    if (done || failed) return;
+    await lostEngine();
+    fail();
+  }
+
+  if (stream || status < 500) res.writeHead(status, upstream.headers);
   let asking = false;
+  const poll = stream && onTimings && protocol === CHUNKS ? setInterval(readSlot, 500) : null;
   async function readSlot(): Promise<void> {
     if (asking) return;
     asking = true;
-    const t = await slotTimings(o.port, o.key);
+    const t = slotToTimings(await getJson(ENGINE_PORT, "/slots"));
     asking = false;
     // The last chunk's own figures are exact: nothing after them.
-    if (t && !finished && !ended) o.onTimings?.(t);
+    if (t && !counted && !out.writableEnded) onTimings?.(t);
   }
-  upstream.on("data", (chunk: Buffer) => {
-    if (!watch) return;
-    const text = tail + chunk.toString("latin1");
-    if (text.includes('"timings"')) finished = true;
-    if (/(^|\n)data: ?\[DONE\]/.test(text)) tail = "[DONE]";
-    else if (tail !== "[DONE]") tail = text.slice(-32);
-  });
   const end = () => {
-    if (ended) return;
-    ended = true;
     if (poll) clearInterval(poll);
-    if (res.writableEnded || res.destroyed) return;
-    const cut = watch ? tail !== "[DONE]" : !upstream.complete;
-    if (!cut) return void res.end();
-    if (!watch) return void res.destroy();
-    const message = "IA locale : le moteur s'est arrêté pendant la réponse. Relance ta demande.";
-    res.end(`\n\ndata: ${JSON.stringify({ error: { type: "server_error", message } })}\n\n`);
+    if (out.destroyed || out.writableEnded) return;
+    // A plain answer cut short: so is ours, its length tells.
+    if (!stream && status < 500 && !upstream.complete) return void res.destroy();
+    out.end();
   };
   upstream.on("end", end);
   upstream.on("error", end);
   upstream.on("close", end);
   res.on("close", () => {
-    ended = true;
     if (poll) clearInterval(poll);
+    out.destroy();
   });
-  upstream.pipe(res, { end: false });
+  out.on("error", () => res.destroy());
+  upstream.pipe(out, { end: false });
+  out.pipe(res);
   return end;
 }
 
@@ -719,16 +912,16 @@ export function slotToTimings(rows: unknown): LlamaTimings | null {
   };
 }
 
-function slotTimings(port: number, key: string): Promise<LlamaTimings | null> {
+function getJson(port: number, path: string): Promise<unknown> {
   return new Promise((resolve) => {
-    const req = get({ host: "127.0.0.1", port, path: "/slots", headers: { authorization: `Bearer ${key}` }, timeout: 2000 }, (res) => {
+    const req = get({ host: "127.0.0.1", port, path, headers: { authorization: `Bearer ${BASALT_KEY}` }, timeout: 2000 }, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (text: string) => (body += text));
       res.on("error", () => resolve(null));
       res.on("end", () => {
         try {
-          resolve(slotToTimings(JSON.parse(body)));
+          resolve(JSON.parse(body));
         } catch {
           resolve(null);
         }

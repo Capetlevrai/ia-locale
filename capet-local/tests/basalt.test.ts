@@ -170,13 +170,13 @@ describe("pannes", () => {
 describe("modèle de remplacement", () => {
   beforeEach(basalt.forgetBasaltFailures);
   const ask = (over: Partial<Parameters<typeof basalt.servingModel>[1]> = {}) =>
-    basalt.servingModel(model, { card: card(), exe: "basalt.exe", models: MODELS, usable: () => true, eligible: true, ...over });
+    basalt.servingModel(model, { card: card(), exe: "basalt.exe", models: MODELS, usable: () => true, ramGb: 32, eligible: true, ...over });
 
   test("Basalt sert tant qu'il le peut ; un autre modèle n'est jamais touché", () => {
     expect(ask()).toEqual({ model });
     const other = findModel("muse-glimmer-1.5-30b-16")!;
     basalt.noteBasaltFailure(model.id, "driver");
-    expect(basalt.servingModel(other, { card: null, exe: null, models: [], usable: () => false })).toEqual({ model: other });
+    expect(basalt.servingModel(other, { card: null, exe: null, models: [], usable: () => false, ramGb: 32 })).toEqual({ model: other });
   });
 
   test("panne retenue : llama.cpp prend le relais, avec le motif", () => {
@@ -202,6 +202,20 @@ describe("modèle de remplacement", () => {
   test("rien pour le remplacer : dit quoi installer", () => {
     basalt.noteBasaltFailure(model.id, "crash");
     expect(() => ask({ usable: () => false })).toThrow(/Installe « Muse Glimmer 1\.5 30B — 16 Go.*et le moteur llama\.cpp/);
+  });
+
+  test("remplaçant : la RAM compte, installé ou non", () => {
+    basalt.noteBasaltFailure(model.id, "crash");
+    expect(findModel("muse-glimmer-1.5-30b-16")!.minRamGb).toBe(24);
+    expect(() => ask({ ramGb: 16 })).toThrow(/Aucun modèle llama\.cpp équivalent ne tient sur ce PC/);
+    expect(() => ask({ ramGb: 16, usable: () => false })).not.toThrow(/Installe/);
+  });
+
+  test("carte de 12 Go : aucun relais, c'est dit avant comme après", () => {
+    const pack = findModel("muse-glimmer-1.5-30b-basalt-12")!;
+    basalt.noteBasaltFailure(pack.id, "crash");
+    expect(() => basalt.servingModel(pack, { card: card({ vramTotalMiB: 12227 }), exe: "x", models: MODELS, usable: () => true, ramGb: 64, eligible: true })).toThrow(/Aucun modèle llama\.cpp/);
+    expect(pack.description).toMatch(/Sans relais/);
   });
 
   test("moteur absent, carte non prévue", () => {

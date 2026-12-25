@@ -11,7 +11,8 @@ on("remplacé pendant son chargement : l'ancien arbre est parti avant que llama.
   const old = running().map((e) => e.pid);
   const second = engine.start(plan({}, llama));
   await until(() => log("llama").length > 0, 20_000);
-  expect(old.length).toBe(3);
+  expect(old.length).toBe(4);
+  // Every one of the four was gone before the other engine's first line.
   expect(old.filter(alive)).toEqual([]);
   await second;
   expect(await first).toMatch(/remplacé/);
@@ -47,4 +48,37 @@ on("la VRAM est attendue après l'arrêt", async () => {
   pc.onGpuRead = () => (pc.gpu = card({ vramFreeMiB: ++reads < 3 ? 3000 + reads * 1000 : 15700 }));
   await engine.stop();
   expect(reads).toBe(3);
+}, 30_000);
+
+on("arrêt demandé avant que le premier processus existe : rien ne démarre", async () => {
+  const start = engine.start(plan()).catch((e: Error) => e.message);
+  await until(() => engine.engineStatus().state === "starting");
+  await engine.stop();
+  expect(await start).toMatch(/arrêté/);
+  expect(log("launcher")).toEqual([]);
+  expect(engine.engineStatus().state).toBe("stopped");
+  expect(basalt.basaltFailed(pack.id)).toBeNull();
+}, 30_000);
+
+on("arrêt demandé entre deux essais : pas de deuxième essai", async () => {
+  order({ freeMiB: 100 });
+  const start = engine.start(plan()).catch((e: Error) => e.message);
+  await until(() => log("server").length === 1);
+  // The first try is over; its memory is being read again.
+  await new Promise<void>((resolve) => (pc.onGpuRead = resolve));
+  await engine.stop();
+  expect(await start).toMatch(/arrêté/);
+  expect(log("launcher").length).toBe(1);
+  expect(engine.engineStatus().state).toBe("stopped");
+  expect(basalt.basaltFailed(pack.id)).toBeNull();
+}, 30_000);
+
+on("arrêté puis redemandé aussitôt : le nouveau chargement aboutit", async () => {
+  const first = engine.start(plan()).catch((e: Error) => e.message);
+  await until(() => engine.engineStatus().state === "starting");
+  await engine.stop();
+  await engine.start(plan());
+  expect(await first).toMatch(/arrêté|remplacé/);
+  expect(engine.isReady()).toBe(true);
+  expect(log("launcher").length).toBe(1);
 }, 30_000);

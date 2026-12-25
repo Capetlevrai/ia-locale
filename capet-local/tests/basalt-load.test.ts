@@ -14,14 +14,14 @@ on("charge du premier coup, lit le contexte réel, puis tout l'arbre disparaît"
   expect(engine.engineStatus().error).toBeNull();
   expect(engine.engineStatus().notice).toBeNull();
   expect(tried()).toEqual([[65536, 300, 16]]);
-  expect(running().length).toBe(3);
+  expect(running().length).toBe(4);
   const [launcher] = log("launcher");
   // Its logs go in our folder, its key in a file already deleted, never in a list of arguments or a log.
   expect(launcher.profile).toBe(join(HOME, "logs", "basalt"));
   expect(launcher.cuda).toBeNull();
-  expect(JSON.stringify(launcher.args)).not.toContain(engine.engineKey());
+  expect(JSON.stringify(launcher.args)).not.toContain(basalt.BASALT_KEY);
   expect(existsSync(join(HOME, "basalt-key.txt"))).toBe(false);
-  expect(readFileSync(join(HOME, "logs", "basalt.log"), "utf8")).not.toContain(engine.engineKey());
+  expect(readFileSync(join(HOME, "logs", "basalt.log"), "utf8")).not.toContain(basalt.BASALT_KEY);
   await engine.stop();
   expect(running()).toEqual([]);
   expect(await basalt.portBusy(ENGINE_PORT)).toBe(false);

@@ -3,7 +3,7 @@ import { log, pluginBench, until } from "./helpers";
 import { expect } from "bun:test";
 import { agentStats, turnStarted } from "../server/stats";
 
-const { ask, engine, on, pack, running, treeNoted } = await pluginBench();
+const { ask, basalt, engine, on, pack, running, treeNoted } = await pluginBench();
 
 on("une demande d'agent : tout ce qui compte arrive, le compteur bouge, la clé est la nôtre", async () => {
   const tools = [{ type: "function", function: { name: "read", parameters: { type: "object" } } }];
@@ -22,7 +22,7 @@ on("une demande d'agent : tout ce qui compte arrive, le compteur bouge, la clé 
   expect(agentStats()[0].current!.genTokens).toBe(101);
   expect(agentStats()[0].current!.genTokS).toBe(101);
   const [call] = log("basalt-request");
-  expect(call.auth).toBe(`Bearer ${engine.engineKey()}`);
+  expect(call.auth).toBe(`Bearer ${basalt.BASALT_KEY}`);
   expect(call.body!.model).toBe(pack.id);
   expect(call.body!.tools).toEqual(tools);
   expect(call.body!.reasoning_effort).toBe("high");

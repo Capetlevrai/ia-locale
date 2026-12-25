@@ -50,6 +50,7 @@ export interface ModelStatus {
   /** True when the PC lacks the system RAM required for this model (e.g. < 32 GB for 8 GB VRAM MoE). */
   ramTooLow?: boolean;
   installed: boolean;
+  deleteOnly?: boolean; // On the disk, but this card can no longer run it.
   download: Progress | null;
   features: { mtp: boolean; dflash: boolean; dflashLabel?: "DFlash" | "DFlash-2"; vision: boolean; forceVisionOnCpu?: boolean };
   /** Smallest VRAM budget (MiB) that holds this model with the current vision/DFlash choice and a 16K context. */
