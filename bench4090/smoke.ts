@@ -26,7 +26,8 @@ const model = MODELS.find(x=>x.id===(turbo?"mistral5-nemochonk-95b-ortaria-24":"
 console.log(home);
 try {
   await engine.start({model,exe:turbo?join(runtime,"ortaria-win-v2","ds4-server.exe"):join(runtime,"b13494-cuda-12.4","llama-server.exe"),variant:"cuda-12.4",
-    speculative:turbo?"mtp":"dflash",vision:true,visionOnCpu:!turbo,ctx:65536,budgetMiB:null,revision:"test",temperature:1,amdLinux:false});
+    speculative:turbo?"mtp":"dflash",vision:true,visionOnCpu:!turbo,ctx:65536,budgetMiB:null,revision:"test",temperature:1,amdLinux:false,
+    streamingApp:null,streamerActive:false,streamer:false,streamerFallback:null,streamerFiles:false,cudaGraphs:false,glimmerReady:false});
   const used = readFileSync(join(home, turbo?"ds4-server.log":"llama-server.log"),"utf8");
   console.log(engine.engineStatus().ctx, engine.engineStatus().error);
   if (!engine.isReady() || !(turbo ? used.includes("DS4_M5_PREFILL_CHUNK=2048") && used.includes("cache-experts 6000") : used.includes("glimmer-72a7e38-sm89"))) throw Error("unexpected runtime");

@@ -29,6 +29,8 @@ export interface GatewayHooks {
   loadedModel(): string | null;
   streamerFiles?(): boolean;
   onActivity(): void;
+  /** The last call in flight just ended. */
+  onIdle(): void;
   /** Reasoning token cap for a request's effort level, or null for no cap. */
   reasoningBudget(effort: string | null): Promise<number | null>;
   /** Whether the running engine loaded its vision projector. */
@@ -214,12 +216,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
   // never be released, and every later model swap would wait for it forever.
   let gone = false;
   let held = false;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    inFlight -= 1;
+    if (inFlight === 0) hooks.onIdle();
+  };
   res.on("close", () => {
     gone = true;
-    if (held) {
-      held = false;
-      inFlight -= 1;
-    }
+    release();
   });
   // One call at a time decides what the engine holds. Two calls asking for two different
   // models at once (two agents, or an agent and one of its helpers) would otherwise each
@@ -244,12 +249,6 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
     done();
   }
   note(req, requested, modelId);
-  const release = () => {
-    if (held) {
-      held = false;
-      inFlight -= 1;
-    }
-  };
 
   const isOrtaria = hooks.engine?.() === "ortaria";
   let payload = body;

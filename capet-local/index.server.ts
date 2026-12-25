@@ -12,22 +12,28 @@ import {
   statsRpc,
   statusRpc,
   stopRpc,
+  StreamerCommandSchema,
+  streamerRpc,
   type GpuInfo,
   type ModelTier,
   type Status,
+  type StreamerCommand,
+  type StreamerReply,
 } from "./shared/rpc";
-import { localSettings, LocalSettingsSchema, type Backend, type LocalSettings } from "./shared/settings";
+import { localSettings, LocalSettingsSchema, streamerModeOf, type Backend, type LocalSettings } from "./shared/settings";
+import { streamerStatus, streamerWanted, toggledMode, type StreamerStatus } from "./shared/streamer";
 import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ORTARIA_RUNTIME, ROCM, RUNTIME, type CatalogModel, type HfFile, type RuntimeVariant } from "./server/catalog";
 import { cancelJob, diskFree, diskSpaceProblem, hfUrl, isRunning, jobProgress, startJob } from "./server/download";
 import { cancelMtpPatch, isMtpPatchRunning, mtpPatchProgress, probeMtpState, startMtpPatchJob } from "./server/mtp-graft";
 import * as engine from "./server/engine";
 import { callsInFlight, gatewayError, recentCalls, startGateway, stopGateway } from "./server/gateway";
 import * as stats from "./server/stats";
-import { detectGpu, findOmp, hasNpx, ompVersion, rocmCard } from "./server/hardware";
+import { detectGpu, detectStreamingApp, findOmp, hasNpx, lastStreamingApp, ompVersion, rocmCard } from "./server/hardware";
 import { PAGE_CHECK } from "./server/page-check";
 import { LOCAL_MODEL_ID, OMP_CLOUD_KEYS, OMP_CONFIG, writeOmpConfig } from "./server/omp";
 import { GATEWAY_PORT, paths, PROVIDER_ID } from "./server/paths";
 import { findServerExe, installOrtariaRuntime, installRuntime, ortariaRuntimeDownload, runtimeDownload, runtimeLabel } from "./server/runtime";
+import { saveSettings } from "./server/settings-file";
 import { latestRelease } from "./server/update";
 import { VERSION } from "./shared/version";
 
@@ -56,7 +62,8 @@ export default function contribute(server: PluginServerContext) {
       providerRegistered = true;
       // Paseo probes the provider right away: OMP's config must exist first.
       void plan().then(syncAgentConfig).catch(() => {})
-        .then(() => registerProvider(paseo))
+        .then(demoAgent)
+        .then((files) => registerProvider(paseo, files))
         .then(() => refreshProvider(paseo))
         .catch(() => {
           providerRegistered = false; // e.g. OMP not installed yet: try again later
@@ -290,8 +297,18 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
-  function enabledMcps(values: LocalSettings) {
-    if (values.streamer && values.streamerFiles) return [];
+  /**
+   * Demo agent (files only)? As the loaded engine was started, else as the mode asks now: with
+   * the streamer mode off, agents always keep their terminal, web and MCP tools.
+   */
+  async function demoAgent(): Promise<boolean> {
+    if (engine.isReady()) return !!engine.currentPlan()?.streamerFiles;
+    const { values } = await readSettings();
+    return values.streamerFiles && streamerWanted(streamerModeOf(values), lastStreamingApp());
+  }
+
+  function enabledMcps(values: LocalSettings, demoFiles: boolean) {
+    if (demoFiles) return [];
     return MCPS.filter((m) => values.mcp[m.id] ?? m.enabledByDefault);
   }
 
@@ -302,6 +319,8 @@ export default function contribute(server: PluginServerContext) {
   async function plan(overrides: Partial<LocalSettings> = {}, modelId?: string): Promise<engine.EnginePlan> {
     const saved = await readSettings();
     const values = { ...saved.values, ...overrides, ...(modelId ? { modelId } : {}) };
+    // A script that still sends the old switch.
+    if (overrides.streamer !== undefined && overrides.streamerMode === undefined) values.streamerMode = null;
     const revision = Object.keys(overrides).length > 0 ? `${saved.revision}+test` : saved.revision;
     const model = findModel(values.modelId);
     if (!model) throw new Error("Aucun modèle choisi");
@@ -323,12 +342,7 @@ export default function contribute(server: PluginServerContext) {
             : "Le moteur llama.cpp n'est pas installé",
       );
     }
-    const streamer = values.streamer && /RTX 4090$/i.test(card.name.trim());
-    const next = {
-      ...engine.makePlan(model, exe, variant, { ...values, streamer }, revision, card.vendor, card.vramTotalMiB),
-      streamerFiles: values.streamer && values.streamerFiles,
-      notice,
-    };
+    const next = { ...engine.makePlan(model, exe, variant, values, revision, card, await detectStreamingApp()), notice };
     if (next.budgetMiB !== null) {
       const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
       if (next.budgetMiB < min) {
@@ -354,7 +368,11 @@ export default function contribute(server: PluginServerContext) {
     }
   }
   function contextKey(p: engine.EnginePlan): string {
-    return [p.model.id, engine.visionOnGpu(p) ? "vision" : "texte", p.speculative, p.ctx ?? "auto", p.budgetMiB ?? "libre"].join("|");
+    return [
+      p.model.id, engine.visionOnGpu(p) ? "vision" : "texte", p.speculative, p.ctx ?? "auto", p.budgetMiB ?? "libre",
+      ...(p.streamerActive ? ["streamer"] : []),
+      ...(p.glimmerReady ? ["glimmer"] : []),
+    ].join("|");
   }
 
   /**
@@ -373,7 +391,7 @@ export default function contribute(server: PluginServerContext) {
     const estimate = budgetMiB !== null ? engine.estimateCtx(p.model, budgetMiB, engine.visionOnGpu(p), p.speculative === "dflash") : 0;
     // Capped: the estimate ignores what else uses the card, and no model here is trained
     // beyond 262K. Announcing less than the engine gives only compacts a little early.
-    return Math.min(ESTIMATE_MAX_CTX, Math.max(engine.MIN_CTX, estimate || 32768));
+    return Math.min(p.streamerActive ? engine.STREAMING_MAX_AUTO_CTX : ESTIMATE_MAX_CTX, Math.max(engine.MIN_CTX, estimate || 32768));
   }
 
   /**
@@ -397,10 +415,13 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     const ctx = contextFor(p, card);
-    writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature }], p.model.id, enabledMcps(values), {
+    writeOmpConfig([{ model: p.model, ctx, temperature: p.temperature }], p.model.id, enabledMcps(values, p.streamerFiles), {
       local: values.localCompaction,
       percent: values.compactPercent,
-    }, values.streamer && values.streamerFiles);
+    }, p.streamerFiles);
+    // The agent's command line has its own tool list: it follows, without holding up the model.
+    demoSynced = p.streamerFiles;
+    if (paseoClient && providerRegistered && p.streamerFiles !== registeredFiles) void registerProvider(paseoClient, p.streamerFiles).catch(() => {});
     // Paseo caches the provider's model list: re-probe when the model or its context
     // changes, so every agent's model picker shows the name of the model that answers.
     const exposed = `${p.model.id}|${ctx}`;
@@ -460,10 +481,19 @@ export default function contribute(server: PluginServerContext) {
     return { ...engine.engineStatus(), paused };
   }
 
-  /** Load `next`; when its engine dies while loading and another one takes over (ROCm -> Vulkan), load that one. */
-  async function startOrFallBack(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>): Promise<engine.EnginePlan> {
+  async function engineOwned(): Promise<void> {
     if (!orphanCleanup) throw new Error(gatewayError() ?? "La passerelle IA locale démarre");
     await orphanCleanup;
+  }
+
+  /** Load `next`; when its engine dies while loading and another one takes over (ROCm -> Vulkan), load that one. */
+  async function startOrFallBack(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>): Promise<engine.EnginePlan> {
+    await engineOwned();
+    return startNow(next, replan);
+  }
+
+  /** Same, engineOwned() already awaited: the load starts before this returns its promise. */
+  async function startNow(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>): Promise<engine.EnginePlan> {
     assertActive();
     try {
       await engine.start(next);
@@ -484,6 +514,8 @@ export default function contribute(server: PluginServerContext) {
     gone: () => boolean = () => false,
   ): Promise<string> {
     assertActive();
+    // A reload that waited for a quiet moment is starting: this call goes to the new engine.
+    if (reloading) await reloading;
     const name = requested?.trim();
     const id = !name || name === LOCAL_MODEL_ID ? (await readSettings()).values.modelId : name;
     if (!id) throw new Error("Aucun modèle choisi");
@@ -503,8 +535,7 @@ export default function contribute(server: PluginServerContext) {
   }
 
   /** The "IA locale" entry of Paseo's agents.providers (also written by install.ps1). */
-  async function providerEntry(): Promise<Record<string, unknown>> {
-    const { values } = await readSettings();
+  async function providerEntry(demoFiles: boolean): Promise<Record<string, unknown>> {
     const ompInfo = await omp();
     if (!ompInfo.command) throw new Error("Oh My Pi (omp) n'est pas installé");
     return {
@@ -515,7 +546,7 @@ export default function contribute(server: PluginServerContext) {
         ...ompInfo.command,
         "--no-lsp",
         "--no-extensions",
-        ...(values.streamer && values.streamerFiles
+        ...(demoFiles
           ? [...(existsSync(PAGE_CHECK) ? ["--extension", PAGE_CHECK] : []), "--tools", "read,edit,write", "--no-skills", "--system-prompt",
               "Tu es un agent de programmation local. Réponds brièvement dans la langue de la demande. Respecte les instructions du projet. Utilise read avant de modifier un fichier existant, edit pour une modification et write pour créer un fichier. Préserve les changements de l’utilisateur et ne modifie que les fichiers demandés. Vérifie le résultat. Crée les fichiers dans le dossier de travail, avec un chemin relatif. Pour un jeu ou une page : un seul fichier HTML autonome, un code simple avec une instruction par ligne, tout l’état initialisé avant l’affichage, une seule boucle requestAnimationFrame, un bouton pour démarrer, un début facile, un style moderne et coloré, et tout visible sans défiler."]
           : ["--tools", "read,bash,edit,write,grep,glob,web_search,ask"]),
@@ -532,14 +563,29 @@ export default function contribute(server: PluginServerContext) {
     };
   }
 
-  async function registerProvider(paseo: PaseoApi): Promise<void> {
-    const entry = await providerEntry();
+  /** Tool list Paseo's entry was last written with, and the one agents' config was last synced to. */
+  let registeredFiles: boolean | null = null;
+  let demoSynced: boolean | null = null;
+  let registering: Promise<void> = Promise.resolve();
+  /** One at a time: the second caller finds the entry up to date. */
+  function registerProvider(paseo: PaseoApi, demoFiles: boolean): Promise<void> {
+    const run = registering.then(() => writeProvider(paseo, demoFiles));
+    registering = run.catch(() => {});
+    return run;
+  }
+
+  async function writeProvider(paseo: PaseoApi, demoFiles: boolean): Promise<void> {
+    const entry = await providerEntry(demoFiles);
     // A patch makes Paseo probe every agent in every folder and answers only then: over a
     // minute with a dozen projects, during which the chosen model did not load.
     const { config } = await paseo.config.get();
     const saved = (config.providers as Record<string, Record<string, unknown>> | undefined)?.[PROVIDER_ID];
-    if (saved && Object.entries(entry).every(([key, value]) => isDeepStrictEqual(saved[key], value))) return;
+    if (saved && Object.entries(entry).every(([key, value]) => isDeepStrictEqual(saved[key], value))) {
+      registeredFiles = demoFiles;
+      return;
+    }
     await paseo.config.patch({ providers: { [PROVIDER_ID]: entry } });
+    registeredFiles = demoFiles;
   }
 
   /**
@@ -566,7 +612,7 @@ export default function contribute(server: PluginServerContext) {
     if (method === "GET" && path === "stats") return { agents: stats.agentStats() };
     if (method === "GET" && path === "calls") return { inFlight: callsInFlight(), recent: recentCalls() };
     // The installer registers the provider itself: no Paseo client exists before the app opens.
-    if (method === "GET" && path === "provider") return { id: PROVIDER_ID, entry: await providerEntry() };
+    if (method === "GET" && path === "provider") return { id: PROVIDER_ID, entry: await providerEntry(await demoAgent()) };
     if (method === "POST" && path === "download-model") {
       const { modelId, part = "model" } = body as { modelId?: string; part?: "model" | "dflash" | "mtp" };
       const model = findModel(modelId ?? null);
@@ -586,6 +632,11 @@ export default function contribute(server: PluginServerContext) {
         installed: !!findServerExe(variant, selected?.runtimeTag, selected?.engine ?? "llama"),
         download: isOrt ? ortariaRuntimeDownload() : runtimeDownload(),
       };
+    }
+    if (method === "POST" && path === "streamer") {
+      const command = StreamerCommandSchema.safeParse(body);
+      if (command.success) return streamerCommand(command.data);
+      return { ok: false, message: "Commande inconnue.", streamer: await streamerNow() } satisfies StreamerReply;
     }
     if (method === "POST" && path === "pause") {
       paused = true;
@@ -623,6 +674,110 @@ export default function contribute(server: PluginServerContext) {
     throw new Error(`Route inconnue : ${method} /capet/${path}`);
   }
 
+  // --- streamer mode ------------------------------------------------------
+
+  /**
+   * The plan whose reload was asked for. Void as soon as that engine stops or another load
+   * replaces it, whoever did it: every load has its own plan object.
+   */
+  let reloadOf: engine.EnginePlan | null = null;
+  /** The reload is being prepared (a fraction of a second): new calls wait for the new engine. */
+  let reloading: Promise<string | null> | null = null;
+
+  function reloadQueued(): boolean {
+    return reloadOf !== null && engine.isReady() && engine.currentPlan() === reloadOf;
+  }
+
+  function streamerSnapshot(values: LocalSettings): StreamerStatus {
+    const loaded = engine.isReady() ? engine.currentPlan() : null;
+    return streamerStatus(streamerModeOf(values), lastStreamingApp(), loaded ? loaded.streamerActive : null, reloadQueued());
+  }
+
+  async function streamerNow(): Promise<StreamerStatus> {
+    const { values } = await readSettings().catch(() => ({ values: LocalSettingsSchema.parse({}) }));
+    return streamerSnapshot(values);
+  }
+
+  /** Start the reload asked for unless an answer is being written. Resolves once it has started, with the reason if it can't. */
+  function tryReload(): Promise<string | null> {
+    return (reloading ??= startReload().finally(() => (reloading = null)));
+  }
+
+  async function startReload(): Promise<string | null> {
+    if (!reloadOf || callsInFlight() > 0) return null;
+    // The loaded model, even when an agent asked for another one than the chosen one.
+    const { id } = reloadOf.model;
+    const replan = () => plan({}, id);
+    try {
+      const next = await replan();
+      await engineOwned();
+      // Canceled or replaced meanwhile, or a call got in first: the next quiet moment tries again.
+      if (!reloadQueued() || callsInFlight() > 0) return null;
+      reloadOf = null;
+      lastActivity = Date.now();
+      // Nothing awaited since the check above: no call can start on the engine about to stop.
+      void startNow(next, replan)
+        .then((served) => {
+          lastActivity = Date.now();
+          return syncAgentConfig(served);
+        })
+        .catch(() => {}); // The status carries the error.
+      return null;
+    } catch (error) {
+      reloadOf = null;
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  /** Flipped back before the reload took place: nothing left to do. */
+  function dropUselessReload(values: LocalSettings): void {
+    if (reloadOf && !streamerSnapshot(values).pending) reloadOf = null;
+  }
+
+  async function runStreamerCommand(command: StreamerCommand): Promise<string | undefined> {
+    if ("action" in command && command.action === "cancel") {
+      reloadOf = null;
+      return;
+    }
+    if ("action" in command && command.action === "apply") {
+      if (paused) throw new Error("IA locale en pause : le réglage servira au prochain lancement.");
+      if (!engine.isReady()) {
+        throw new Error(
+          engine.engineStatus().state === "starting"
+            ? "Un modèle est en cours de chargement : attends qu'il soit prêt."
+            : "Aucun modèle chargé : le réglage servira au prochain lancement.",
+        );
+      }
+      reloadOf = engine.currentPlan();
+      const problem = await tryReload();
+      if (problem) throw new Error(problem);
+      return reloadQueued() ? "Le modèle sera rechargé après la réponse en cours." : undefined;
+    }
+    const app = await detectStreamingApp();
+    const { values } = await readSettings();
+    const mode = "mode" in command ? command.mode : toggledMode(streamerModeOf(values), app);
+    if (values.streamerMode !== mode) {
+      await saveSettings(settings, { streamerMode: mode });
+      settingsChanged(); // Paseo only announces the changes its own screens make.
+    }
+    dropUselessReload((await readSettings()).values);
+  }
+
+  /** One at a time: two quick clicks flip the mode twice. */
+  let commands: Promise<unknown> = Promise.resolve();
+  function streamerCommand(command: StreamerCommand): Promise<StreamerReply> {
+    const run = commands.then(async (): Promise<StreamerReply> => {
+      try {
+        const message = await runStreamerCommand(command);
+        return { ok: true, ...(message ? { message } : {}), streamer: await streamerNow() };
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : String(error), streamer: await streamerNow() };
+      }
+    });
+    commands = run;
+    return run;
+  }
+
   // --- lifecycle ---------------------------------------------------------
 
   let lastActivity = Date.now();
@@ -646,6 +801,12 @@ export default function contribute(server: PluginServerContext) {
     streamerFiles: () => !!engine.currentPlan()?.streamerFiles,
     loadedModel: () => (engine.isReady() ? (engine.currentPlan()?.model.id ?? null) : null),
     onActivity: () => (lastActivity = Date.now()),
+    onIdle() {
+      if (!reloadQueued()) return;
+      void tryReload().then((problem) => {
+        if (problem) engine.engineStatus().notice = `Rechargement impossible : ${problem}`;
+      });
+    },
     admin,
     reasoningBudget,
     engineKey: engine.engineKey,
@@ -660,13 +821,18 @@ export default function contribute(server: PluginServerContext) {
     },
   });
 
-  const stopWatchingSettings = settings.subscribe(() => {
+  // First answer ready before the first status poll.
+  lastStreamingApp();
+
+  function settingsChanged(): void {
+    if (reloadOf) void readSettings().then(({ values }) => dropUselessReload(values)).catch(() => {});
     const state = engine.engineStatus().state;
     if (state === "ready" || state === "starting") return; // Apply will sync with the loaded model.
     void plan()
       .then(syncAgentConfig)
       .catch(() => {});
-  });
+  }
+  const stopWatchingSettings = settings.subscribe(settingsChanged);
 
   const idleTimer = setInterval(() => {
     void readSettings()
@@ -687,7 +853,7 @@ export default function contribute(server: PluginServerContext) {
     // Whatever model the composer remembered (an id from an older version): the one entry.
     request.config.model = `${PROVIDER_ID}/${LOCAL_MODEL_ID}`;
     const { values } = await readSettings();
-    if (values.streamer && values.streamerFiles) request.config.mcpServers = {};
+    if (await demoAgent()) request.config.mcpServers = {};
     else if (!values.paseoTools && request.config.mcpServers) {
       const { paseo: _dropped, ...rest } = request.config.mcpServers;
       request.config.mcpServers = rest;
@@ -763,9 +929,22 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
+  /** VRAM free for a model loaded now (the loaded one leaves first). Kept while a load moves the measure. */
+  let loadableMiB: number | null = null;
+
   async function buildStatus(): Promise<Status> {
     const card = await gpu();
-    const { values } = await readSettings();
+    const { values, revision } = await readSettings();
+    const live = engine.engineStatus();
+    if (live.state !== "starting") loadableMiB = card ? card.vramFreeMiB + (engine.isReady() ? (live.vramUsedMiB ?? 0) : 0) : null;
+    // OBS opened or closed with no model loaded: the demo agent follows.
+    if (values.streamerFiles && (live.state === "stopped" || live.state === "error")) {
+      const files = await demoAgent();
+      if (files !== demoSynced) {
+        demoSynced = files;
+        void plan().then(syncAgentConfig).catch(() => {});
+      }
+    }
     const { variant, wanted } = card ? await engineVariant(card, values.backend) : { variant: "cuda-12.4" as RuntimeVariant, wanted: "cuda-12.4" as RuntimeVariant };
     const ompInfo = await omp();
     npx ??= await hasNpx();
@@ -821,6 +1000,12 @@ export default function contribute(server: PluginServerContext) {
       return minGb <= vramGb ? minGb : null;
     };
 
+    const plannedEngine = (m: CatalogModel) => card
+      ? engine.plannedEngineName(engine.makePlan(m, "", variant, values, revision, card, lastStreamingApp()), card, loadableMiB)
+      : engine.engineName(m, false);
+    // Same engine as under the model's name: the one really running, else the one it would get.
+    const selectedEngineName = selected && ((live.modelId === selected.id ? live.engineName : null) ?? plannedEngine(selected));
+
     const selectedTag = selected?.runtimeTag;
     const selectedEngine = selected?.engine ?? "llama";
     const runtimeInstalled = !!findServerExe(wanted, selectedTag, selectedEngine);
@@ -834,7 +1019,7 @@ export default function contribute(server: PluginServerContext) {
         // Vulkan serving while ROCm is still to install: offer ROCm.
         installed: runtimeInstalled,
         // Installed: reflects the selected model's required engine cleanly.
-        label: runtimeLabel(activeVariant, activeTag, activeEngine),
+        label: runtimeLabel(activeVariant, activeTag, activeEngine, !!selected && activeEngine === "llama" && selectedEngineName !== engine.engineName(selected, false)),
         sizeMb: activeEngine === "ortaria" ? ORTARIA_RUNTIME.sizeMb : RUNTIME.downloadMb(wanted),
         download: activeEngine === "ortaria" ? ortariaRuntimeDownload() : runtimeDownload(),
         rocm: activeEngine === "ortaria" ? null : ((family) => (family === null ? null : ROCM.isDefault(family) ? ("default" as const) : ("option" as const)))(card ? ROCM.familyFor(card) : null),
@@ -866,6 +1051,8 @@ export default function contribute(server: PluginServerContext) {
           sizeBytes: modelFiles(m).reduce((sum, file) => sum + file.size, 0),
           tier,
           ramTooLow: !hasRam,
+          engineName: plannedEngine(m),
+          ownEngine: (m.engine ?? "llama") !== "llama",
           installed,
           download: (() => {
             const modelJob = jobProgress(`model:${m.id}`);
@@ -904,6 +1091,9 @@ export default function contribute(server: PluginServerContext) {
       })),
       paused,
       engine: engineSnapshot(),
+      streamer: streamerSnapshot(values),
+      settingsRevision: revision,
+      selectedModelId: values.modelId,
       budgetOptions,
       gatewayUrl: `http://127.0.0.1:${GATEWAY_PORT}/v1`,
       gatewayError: gatewayError(),
@@ -982,6 +1172,7 @@ export default function contribute(server: PluginServerContext) {
     if (p.ctx !== null) return `Contexte fixe de ${p.ctx.toLocaleString("fr-FR")} tokens.`;
     // The model being replaced frees its memory first: count it as available.
     const available = card.vramFreeMiB + previousUsedMiB;
+    if (p.streamerActive) return `Mode streamer : il laisse de la place pour ${p.streamingApp ?? "ton logiciel de stream"}, avec un contexte de 64 K au plus.`;
     return `Il prendra presque toute la VRAM disponible (≈ ${go(available - 1024)} sur ${total} ; le système et tes logiciels utilisent le reste), et le contexte s'adapte.`;
   }
 
@@ -993,21 +1184,23 @@ export default function contribute(server: PluginServerContext) {
     let next: engine.EnginePlan;
     try {
       next = await plan();
-      if ((next.streamer || engine.currentPlan()?.streamer) && callsInFlight() > 0) {
+      if (!engine.isServing(next) && (next.streamer || engine.currentPlan()?.streamer) && callsInFlight() > 0) {
         return { ok: false, message: "Réponse en cours. Attends sa fin avant de changer de modèle." };
       }
       await gpu();
       // OMP must find its config the moment Paseo probes the new provider;
       // the real context size replaces this estimate once the model is loaded.
       await syncAgentConfig(next);
-      await registerProvider(paseo);
+      await registerProvider(paseo, next.streamerFiles);
       assertActive();
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
-    if ((next.streamer || engine.currentPlan()?.streamer) && callsInFlight() > 0) {
+    const unchanged = engine.isServing(next);
+    if (!unchanged && (next.streamer || engine.currentPlan()?.streamer) && callsInFlight() > 0) {
       return { ok: false, message: "Réponse en cours. Attends sa fin avant de changer de modèle." };
     }
+    reloadOf = null;
     // Loading takes from seconds to minutes: answer now, the UI polls status.
     lastActivity = Date.now();
     void engine
@@ -1018,10 +1211,16 @@ export default function contribute(server: PluginServerContext) {
       })
       .then(() => refreshProvider(paseo))
       .catch(() => {});
+    if (unchanged) return { ok: true, message: `${next.model.label} tourne déjà avec ces réglages.` };
     return {
       ok: true,
       message: `Chargement de ${next.model.label}. ${vramPlanText(next, previousUsedMiB)}`,
     };
+  });
+
+  server.handle(streamerRpc, (command, { paseo }) => {
+    rememberClient(paseo);
+    return streamerCommand(command);
   });
 
   server.handle(stopRpc, async () => {

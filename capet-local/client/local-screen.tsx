@@ -1,5 +1,5 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useRpc, useSettings } from "@getpaseo/plugin/client";
+import { useRpc } from "@getpaseo/plugin/client";
 import {
   SettingsAction,
   SettingsInput,
@@ -24,9 +24,19 @@ import {
   type Progress,
   type Status,
 } from "../shared/rpc";
-import { budgetRaisedText, localSettings, settingsForModel, type Backend, type LocalSettings, type Speculative } from "../shared/settings";
+import {
+  budgetRaisedText,
+
+  settingsForModel,
+  streamerModeOf,
+  type Backend,
+  type LocalSettings,
+  type Speculative,
+  type StreamerMode,
+} from "../shared/settings";
 import { useToast } from "@getpaseo/plugin/client/react-native";
 import { detailRows, latestTurn } from "../shared/format";
+import { useSyncedSettings } from "./settings";
 import { openExternal } from "./web";
 
 const gb = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} Go`;
@@ -50,7 +60,7 @@ const TIER_HINT: Record<ModelStatus["tier"], string> = {
 export function LocalScreen({ theme, layout }: PluginScreenProps) {
   const getStatus = useRpc(statusRpc);
   const status = useQuery({ queryKey: ["capet-local", "status"], queryFn: () => getStatus({}), refetchInterval: 1500 });
-  const settings = useSettings(localSettings);
+  const settings = useSyncedSettings(status.data?.settingsRevision);
   const getStats = useRpc(statsRpc);
   const stats = useQuery({ queryKey: ["capet-local", "stats"], queryFn: () => getStats({}), refetchInterval: 1000 });
 
@@ -99,7 +109,8 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
 
   const s: Status = status.data;
   const values = settings.values;
-  const save = (patch: Partial<LocalSettings>) => void settings.save({ ...values, ...patch }, settings.revision);
+  const save = (patch: Partial<LocalSettings>) => void settings.savePatch(patch);
+  const streamerMode = streamerModeOf(values);
 
   const lastTurn = stats.data ? latestTurn(stats.data.agents) : null;
   const selected = s.models.find((m) => m.id === values.modelId) ?? null;
@@ -333,6 +344,14 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
               }
             />
           )}
+          {s.gpu?.vendor === "nvidia" && !selected.ownEngine && (
+            <SettingsSwitch
+              label="Graphes CUDA"
+              hint="Environ 9 % plus rapide. Se coupe tout seul en mode streamer, ou quand OBS ou Streamlabs est ouvert au chargement du modèle : cette option a déjà coupé l'effet micro de NVIDIA pendant un stream."
+              value={values.cudaGraphs}
+              onValueChange={(cudaGraphs) => save({ cudaGraphs })}
+            />
+          )}
           {selected.features.vision && (
             <SettingsSwitch
               label="Comprendre les images"
@@ -363,16 +382,25 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
 
       {selected && (
         <SettingsSection title="4. Mémoire de travail (contexte)">
-          <SettingsSwitch
+          <SettingsSelect<StreamerMode>
             label="Mode streamer"
-            hint="Muse 1.5 30B, Swift Qwen4 et Mistral 5 Turbo sur RTX 4090 Windows. Réserve de VRAM, priorité réduite et contexte limité à 64 K. Le budget VRAM manuel reste prioritaire. Applique le réglage avant de changer de modèle."
-            value={values.streamer}
-            onValueChange={(streamer) => save({ streamer })}
+            hint={
+              `${STREAMER_HINT[streamerMode]} Marche avec OBS, OBS Enhanced et Streamlabs. ` +
+              "Sur une RTX 4090 sous Windows, Muse 1.5 30B 24 Go, Swift Qwen4 24 Go et Mistral 5 Turbo ont en plus un profil renforcé (sauf en Budget VRAM)." +
+              (s.streamer.pending ? "\nLe modèle chargé n'en tient pas encore compte : clique sur Appliquer." : "")
+            }
+            value={streamerMode}
+            options={[
+              { value: "auto", label: "Automatique (recommandé)" },
+              { value: "on", label: "Activé" },
+              { value: "off", label: "Désactivé" },
+            ]}
+            onValueChange={(mode) => save({ streamerMode: mode })}
           />
-          {values.streamer && (
+          {streamerMode !== "off" && (
             <SettingsSwitch
               label="Agent de démo — fichiers"
-              hint="Garde la lecture, la création et la modification de fichiers. Désactive le terminal, le Web et les MCP dans les nouvelles conversations IA locale. Applique puis ouvre une nouvelle conversation."
+              hint="Seulement quand le mode streamer est actif. Garde la lecture, la création et la modification de fichiers. Désactive le terminal, le Web et les MCP dans les nouvelles conversations IA locale. Applique puis ouvre une nouvelle conversation."
               value={values.streamerFiles}
               onValueChange={(streamerFiles) => save({ streamerFiles })}
             />
@@ -523,7 +551,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
             if (selected) {
               const { patch, raisedTo } = settingsForModel(values, selected);
               if (raisedTo !== null) {
-                await settings.save({ ...values, ...patch }, settings.revision);
+                await settings.savePatch(patch);
                 toast.show(budgetRaisedText(selected.label, values.vramBudgetGb, raisedTo), { variant: "info", durationMs: 8000 });
               }
             }
@@ -579,6 +607,12 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
     </ScrollView>
   );
 }
+
+const STREAMER_HINT: Record<StreamerMode, string> = {
+  auto: "S'active quand ton logiciel de stream est ouvert au chargement du modèle : l'IA lui laisse de la VRAM, passe en priorité réduite et limite son contexte.",
+  on: "Toujours actif, même sans logiciel de stream : l'IA garde de la VRAM libre, passe en priorité réduite et limite son contexte.",
+  off: "Réglages ordinaires, même quand tu streames. Seuls les graphes CUDA restent coupés à côté d'OBS.",
+};
 
 const CONTEXT_HINT: Record<LocalSettings["contextMode"], string> = {
   auto: "Automatique : tout ce que ta carte peut tenir, calculé au démarrage.",

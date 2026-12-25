@@ -22,7 +22,8 @@ function runtimeDir(variant: RuntimeVariant): string {
   return join(paths.runtime, `${source(variant).tag}-${variant}`);
 }
 
-export function runtimeLabel(variant: RuntimeVariant, preferredTag?: string, engineType?: "llama" | "ortaria"): string {
+export function runtimeLabel(variant: RuntimeVariant, preferredTag?: string, engineType?: "llama" | "ortaria", glimmer = false): string {
+  if (glimmer) return `Ortaria Glimmer (${variant.toUpperCase()})`;
   if (engineType === "ortaria") return `Ortaria ds4-server (${preferredTag ?? variant.toUpperCase()})`;
   if (preferredTag) return `llama.cpp ${preferredTag} (${variant.toUpperCase()})`;
   if (isRocm(variant)) return `llama.cpp ROCm ${ROCM.tag} (AMD)`;

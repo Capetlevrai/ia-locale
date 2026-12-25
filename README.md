@@ -89,8 +89,14 @@ locale, « Moteur ») et garde celui qui va le plus vite chez toi.
   recharge tout seul au prochain message, et se décharge après 30 minutes sans utilisation.
 - **Faire de la place sur le disque** : page IA locale, section Modèle, « Faire de la place ».
   Un modèle supprimé peut être retéléchargé.
-- **Streamer ou jouer en même temps** : mode « Budget VRAM » dans la page IA locale. Le budget
-  s'ajuste tout seul si le modèle choisi en demande plus.
+- **Streamer** : le mode streamer s'active tout seul quand OBS, OBS Enhanced ou Streamlabs est
+  ouvert au chargement du modèle. L'IA laisse de la VRAM libre, passe en priorité réduite et limite
+  son contexte. Une RTX 4090 sous Windows a en plus un profil renforcé avec Muse 1.5 30B 24 Go,
+  Swift Qwen4 24 Go et Mistral 5 Turbo. L'interrupteur « Mode streamer » du panneau le force ou le
+  coupe. Si un modèle est déjà chargé, « Appliquer » le recharge, après la réponse en cours. La page
+  IA locale propose Automatique, Activé ou Désactivé.
+- **Jouer en même temps** : mode « Budget VRAM » dans la page IA locale. Le budget s'ajuste tout seul
+  si le modèle choisi en demande plus.
 - **Si l'agent tourne en rond** : quand il répète plusieurs fois la même action, le plugin le
   prévient, puis arrête le tour et vous demande comment continuer.
 
@@ -130,8 +136,6 @@ déplacements, rotations, lignes effacées, fin de partie et relance.
 High prend souvent un peu plus de temps, mais évite de devoir recommencer. Ce n'est pas une garantie :
 un jeu raté reste possible. Les séries Low et Medium sont courtes (5 essais) et un seul type de
 demande a été noté ainsi. Le niveau au-dessus, xHigh, n'a pas été mesuré dans cette série.
-
-Swift Qwen4 35B et le mode streamer arriveront dans une prochaine version du plugin.
 
 ## Conseil : désactiver OpenCode dans Paseo
 

@@ -12,14 +12,27 @@ export type Speculative = z.infer<typeof SpeculativeSchema>;
 export const BackendSchema = z.enum(["auto", "vulkan", "rocm"]);
 export type Backend = z.infer<typeof BackendSchema>;
 
+/**
+ * auto: on while OBS or Streamlabs runs. on: always. off: ordinary settings even with OBS open,
+ * except the CUDA graphs, which stay off next to it.
+ */
+export const StreamerModeSchema = z.enum(["auto", "on", "off"]);
+export type StreamerMode = z.infer<typeof StreamerModeSchema>;
+
 export const LocalSettingsSchema = z.object({
   /** Catalog model the engine serves. Null until the user picks one. */
   modelId: z.string().nullable().default(null),
+  /** Null until the user chooses, or saves anything: see streamerModeOf. */
+  streamerMode: StreamerModeSchema.nullable().default(null),
+  /** Up to 0.3.23, a plain switch. Still read, see streamerModeOf. */
   streamer: z.boolean().default(false),
+  /** Demo agent (files only, no terminal, web or MCP), while the streamer mode is active. */
   streamerFiles: z.boolean().default(false),
   /** Not shown in the UI. */
   backend: BackendSchema.default("auto"),
   speculative: SpeculativeSchema.default("auto"),
+  /** NVIDIA: record and replay GPU commands (about 9% faster). Always off while OBS or Streamlabs runs. */
+  cudaGraphs: z.boolean().default(true),
   vision: z.boolean().default(true),
   /**
    * Vision projector on the CPU: ~1 GB more VRAM for the context, but each image is read far
@@ -55,6 +68,18 @@ export const LocalSettingsSchema = z.object({
   compactPercent: z.number().int().min(50).max(98).default(95),
 });
 export type LocalSettings = z.infer<typeof LocalSettingsSchema>;
+
+/** The streamer mode in effect, from the new setting or from the old switch. */
+export function streamerModeOf(values: Pick<LocalSettings, "streamerMode" | "streamer">): StreamerMode {
+  return values.streamerMode ?? (values.streamer ? "on" : "auto");
+}
+
+/** What to save for `patch`. Every save goes through here, so streamerMode ends up filled. */
+export function mergeSettings(values: LocalSettings, patch: Partial<LocalSettings>): LocalSettings {
+  const streamerMode = patch.streamerMode ?? streamerModeOf(values);
+  // The old switch follows, for whoever goes back to an earlier version.
+  return { ...values, ...patch, streamerMode, streamer: streamerMode === "on" };
+}
 
 /**
  * What to save when the user picks a model. In « Budget VRAM » mode, a budget set for a

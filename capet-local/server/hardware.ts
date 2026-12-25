@@ -438,6 +438,28 @@ export async function virtualMemory(): Promise<{ limitMiB: number; usedMiB: numb
  * keeps extra headroom and runs the inference process at below-normal priority.
  */
 export async function detectStreamingApp(): Promise<string | null> {
+  const app = await readStreamingApp();
+  // A failed read (PC too busy to answer in time) must not pass for "OBS is closed".
+  if (app !== undefined) streamingApp = app;
+  streamingReadAt = Date.now();
+  return streamingApp;
+}
+
+const STREAMING_CACHE_MS = 10_000;
+let streamingApp: string | null = null;
+let streamingReadAt = 0;
+let streamingRead: Promise<unknown> | null = null;
+
+/** Last known answer, for the status polls: never waits, re-read in the background after 10 s. */
+export function lastStreamingApp(): string | null {
+  if (!streamingRead && Date.now() - streamingReadAt > STREAMING_CACHE_MS) {
+    streamingRead = detectStreamingApp().finally(() => (streamingRead = null));
+  }
+  return streamingApp;
+}
+
+/** Undefined when the process list could not be read. */
+async function readStreamingApp(): Promise<string | null | undefined> {
   try {
     if (IS_WINDOWS) {
       const { stdout } = await execCommand("tasklist.exe", ["/FO", "CSV", "/NH"], { timeout: 5_000 });
@@ -447,8 +469,9 @@ export async function detectStreamingApp(): Promise<string | null> {
     }
     const { stdout } = await execCommand("pgrep", ["-i", "^obs$"], { timeout: 3_000 });
     return stdout.trim() ? "OBS" : null;
-  } catch {
-    return null;
+  } catch (error) {
+    // pgrep exits with 1 when nothing matches.
+    return !IS_WINDOWS && (error as { code?: unknown }).code === 1 ? null : undefined;
   }
 }
 

@@ -727,7 +727,7 @@ export const MODELS: CatalogModel[] = [
   },
   {
     id: "mistral5-nemochonk-95b-ortaria-24",
-    label: "Mistral 5 Turbo (Ortaria) — 24 Go (32 Go RAM)",
+    label: "Mistral 5 Turbo — 24 Go (32 Go RAM)",
     technical: "Ortaria · Mistral 5 NemoChonk-Nano 95B-A7B (ds4-server CUDA + MTP-2 + Vision CUDA) · Q3K-GPTQ",
     description:
       "Moteur natif Windows CUDA Ortaria v2 (ds4-server, téléchargé en 1 clic) avec tampon DMA 30,9 Mio, MTP-2 et Vision CUDA : contexte 128K (~93–114 tok/s avec vision, ~94–121 sans, 84,8 tok/s à 112K remplis) vérifié sur RTX 4090 + 32 Go RAM, 0 lecture SSD. Compatible mode Budget VRAM (ex. 18 Go pour OBS/Twitch : ~61–82 tok/s avec 6,5 Go libres). RTX 3090/5090 incluses.",

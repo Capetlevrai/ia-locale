@@ -1,20 +1,24 @@
 import type { PluginHostProps, PluginPopoverProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { useRpc, useSettings } from "@getpaseo/plugin/client";
-import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { useRpc } from "@getpaseo/plugin/client";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, useWindowDimensions, View } from "react-native";
 import {
   applyRpc,
   cancelDownloadRpc,
   downloadModelRpc,
   statusRpc,
   stopRpc,
+  streamerRpc,
   type EngineState,
   type ModelStatus,
   type Progress,
+  type StreamerCommand,
 } from "../shared/rpc";
-import { budgetRaisedText, localSettings, settingsForModel } from "../shared/settings";
+import { budgetRaisedText, settingsForModel } from "../shared/settings";
+import type { StreamerStatus } from "../shared/streamer";
+import { useSyncedSettings } from "./settings";
 
 type Colors = PluginHostProps["theme"]["colors"];
 
@@ -36,6 +40,13 @@ const shortGpu = (name: string) =>
     .replace(/^GeForce\s+/i, "")
     .replace(/^(\S+\s+\S+.*?)\s+Graphics$/i, "$1")
     .trim();
+/** "Muse 1.5 30B — 24 Go" -> its name, and the variant shown next to the engine. */
+function splitLabel(label: string): { name: string; variant: string | null } {
+  const at = label.indexOf(" — ");
+  return at < 0 ? { name: label, variant: null } : { name: label.slice(0, at), variant: label.slice(at + 3) };
+}
+/** "Ortaria · 24 Go": tells the variants of one model apart. */
+const subtitle = (engine: string, variant: string | null) => (variant ? `${engine} · ${variant}` : engine);
 /** Paseo's theme colors are #rrggbb: append an alpha byte for a tint. */
 const tint = (color: string, alpha: string) => (/^#[0-9a-f]{6}$/i.test(color) ? `${color}${alpha}` : undefined);
 /** Pressable's state on web also carries `hovered`. */
@@ -210,6 +221,97 @@ function ActionButton({
 }
 
 /**
+ * « Mode streamer » line: one press flips it. It never reloads the model by itself: when the
+ * loaded one runs with the other choice, a separate button does. Plain grey text when off,
+ * so that people who don't stream can ignore it.
+ */
+function StreamerRow({
+  streamer,
+  disabled,
+  send,
+  c,
+}: {
+  streamer: StreamerStatus;
+  disabled: boolean;
+  send(command: StreamerCommand): void;
+  c: Colors;
+}) {
+  const { mode, app, wanted, pending, queued } = streamer;
+  const label = wanted ? (mode === "auto" && app ? `ON · ${app}` : "ON") : "OFF";
+  // Amber: chosen, not yet what the loaded model runs with.
+  const color = pending ? c.statusWarning : wanted ? c.statusSuccess : c.foregroundMuted;
+  const spoken =
+    `Mode streamer ${wanted ? "activé" : "désactivé"}` +
+    (mode === "auto" && app ? `, ${app} détecté` : "") +
+    (queued ? ", appliqué après la réponse en cours" : pending ? ", pas encore appliqué au modèle chargé" : "");
+  const action = queued
+    ? { text: "Après la réponse…", hint: "Annuler le rechargement prévu après la réponse", command: "cancel" as const }
+    : pending
+      ? { text: "Appliquer", hint: "Appliquer le mode streamer : recharge le modèle", command: "apply" as const }
+      : null;
+  return (
+    <View style={{ gap: 2 }}>
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityLabel={spoken}
+        accessibilityState={{ checked: wanted, disabled }}
+        disabled={disabled}
+        onPress={() => send({ action: "toggle" })}
+        style={(st) => ({
+          minHeight: 26,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingHorizontal: 8,
+          borderRadius: 8,
+          backgroundColor: hovered(st) || st.pressed ? c.surface1 : "transparent",
+        })}
+      >
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: c.foregroundMuted, fontSize: 12 }}>
+          Mode streamer
+        </Text>
+        <View
+          style={{
+            paddingHorizontal: wanted || pending ? 7 : 0,
+            paddingVertical: 1,
+            borderRadius: 9,
+            backgroundColor: wanted || pending ? (tint(color, "26") ?? c.surface2) : "transparent",
+          }}
+        >
+          <Text numberOfLines={1} style={{ color, fontSize: 11, fontWeight: wanted || pending ? "600" : "400" }}>
+            {label}
+          </Text>
+        </View>
+      </Pressable>
+      {action && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={action.hint}
+          accessibilityState={{ disabled }}
+          disabled={disabled}
+          onPress={() => send({ action: action.command })}
+          style={(st) => ({
+            minHeight: 26,
+            marginHorizontal: 2,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 6,
+            borderRadius: 7,
+            backgroundColor: hovered(st) || st.pressed ? c.surface2 : c.surface1,
+          })}
+        >
+          <Text numberOfLines={1} style={{ color: c.statusWarning, fontSize: 12, fontWeight: "500" }}>
+            {action.text}
+          </Text>
+          {queued && <Icon name="X" size={12} color={c.foregroundMuted} />}
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+/**
  * Sidebar footer panel: model picker and start/stop above, graphics card and VRAM
  * meter below, so the engine can be driven without opening the IA locale screen.
  */
@@ -217,9 +319,10 @@ export function GpuPanel({ theme, openScreen, openPopover }: PluginSidebarItemPr
   const c = theme.colors;
   const status = useStatus();
   useDownloadToasts(status.data?.models);
-  const settings = useSettings(localSettings);
+  const settings = useSyncedSettings(status.data?.settingsRevision);
   const apply = useRpc(applyRpc);
   const stop = useRpc(stopRpc);
+  const streamer = useRpc(streamerRpc);
   const toast = useToast();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -234,6 +337,9 @@ export function GpuPanel({ theme, openScreen, openPopover }: PluginSidebarItemPr
   const running = state === "ready" || state === "starting";
   // What the card holds: an agent's model picker can load another model than the default.
   const shown = (running ? s.models.find((m) => m.id === s.engine.modelId) : null) ?? selected;
+  const { name, variant } = splitLabel(shown?.label ?? "Choisir un modèle");
+  // The engine really running, llama.cpp after a fallback included; before that, the one planned.
+  const engineName = shown && ((s.engine.modelId === shown.id ? s.engine.engineName : null) ?? shown.engineName);
   const openLocal = () => openScreen({ screenId: "local" });
 
   const run = async (action: () => Promise<{ ok: boolean; message?: string }>) => {
@@ -255,9 +361,16 @@ export function GpuPanel({ theme, openScreen, openPopover }: PluginSidebarItemPr
     if (settings.status !== "ready" || !selected) return;
     const { patch, raisedTo } = settingsForModel(settings.values, selected);
     if (raisedTo === null) return;
-    await settings.save({ ...settings.values, ...patch }, settings.revision);
+    await settings.savePatch(patch);
     toast.show(budgetRaisedText(selected.label, settings.values.vramBudgetGb, raisedTo), { variant: "info", durationMs: 8000 });
   };
+
+  const sendStreamer = (command: StreamerCommand) =>
+    void run(async () => {
+      const result = await streamer(command);
+      await settings.reload();
+      return result;
+    });
 
   // Not set up yet (model not downloaded…): the start button leads to the IA locale screen.
   const start = !ready
@@ -294,7 +407,7 @@ export function GpuPanel({ theme, openScreen, openPopover }: PluginSidebarItemPr
     <View style={{ gap: 4, paddingBottom: 4 }}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Modèle IA locale : ${shown?.label ?? "aucun"}. Changer de modèle`}
+        accessibilityLabel={`Modèle IA locale : ${shown ? `${shown.label}, moteur ${engineName}` : "aucun"}. Changer de modèle`}
         onPress={() => openPopover(ModelPicker)}
         style={(st) => ({
           minHeight: 28,
@@ -302,14 +415,22 @@ export function GpuPanel({ theme, openScreen, openPopover }: PluginSidebarItemPr
           alignItems: "center",
           gap: 8,
           paddingHorizontal: 8,
+          paddingVertical: 3,
           borderRadius: 8,
           backgroundColor: hovered(st) || st.pressed ? c.surface1 : "transparent",
         })}
       >
         <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dotColor(state, c) }} />
-        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: 13 }}>
-          {shown?.label ?? "Choisir un modèle"}
-        </Text>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 13 }}>
+            {name}
+          </Text>
+          {engineName && (
+            <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11 }}>
+              {subtitle(engineName, variant)}
+            </Text>
+          )}
+        </View>
         <Icon name="ChevronsUpDown" size={14} color={c.foregroundMuted} />
       </Pressable>
       <View style={{ flexDirection: "row", gap: 2, padding: 2, marginHorizontal: 2, borderRadius: 9, backgroundColor: c.surface1 }}>
@@ -323,6 +444,7 @@ export function GpuPanel({ theme, openScreen, openPopover }: PluginSidebarItemPr
           c={c}
         />
       </View>
+      <StreamerRow streamer={s.streamer} disabled={busy} send={sendStreamer} c={c} />
 
       <Pressable
         accessibilityRole="button"
@@ -362,8 +484,9 @@ export function GpuPanel({ theme, openScreen, openPopover }: PluginSidebarItemPr
 
 function ModelPicker({ theme, close, openScreen }: PluginPopoverProps) {
   const c = theme.colors;
+  const { height } = useWindowDimensions();
   const status = useStatus();
-  const settings = useSettings(localSettings);
+  const settings = useSyncedSettings(status.data?.settingsRevision);
   const apply = useRpc(applyRpc);
   const download = useRpc(downloadModelRpc);
   const cancel = useRpc(cancelDownloadRpc);
@@ -389,7 +512,7 @@ function ModelPicker({ theme, close, openScreen }: PluginPopoverProps) {
     if (modelId === values.modelId) return close();
     const model = s.models.find((m) => m.id === modelId);
     const { patch, raisedTo } = model ? settingsForModel(values, model) : { patch: { modelId }, raisedTo: null };
-    const saved = await settings.save({ ...values, ...patch }, settings.revision);
+    const saved = await settings.savePatch(patch);
     close();
     if (!saved) return toast.error("Le choix du modèle n'a pas été enregistré.");
     if (model && raisedTo !== null) toast.show(budgetRaisedText(model.label, values.vramBudgetGb, raisedTo), { variant: "info", durationMs: 8000 });
@@ -418,7 +541,8 @@ function ModelPicker({ theme, close, openScreen }: PluginPopoverProps) {
   };
 
   const rowStyle = (st: object & { pressed: boolean }) => ({
-    minHeight: 34,
+    minHeight: 40,
+    paddingVertical: 4,
     flexDirection: "row" as const,
     alignItems: "center" as const,
     gap: 8,
@@ -428,7 +552,7 @@ function ModelPicker({ theme, close, openScreen }: PluginPopoverProps) {
   });
 
   return (
-    <View style={{ padding: 6, minWidth: 260, gap: 2 }}>
+    <ScrollView style={{ flexGrow: 0, minWidth: 300, maxHeight: Math.max(240, Math.round(height * 0.7)) }} contentContainerStyle={{ padding: 6, gap: 2 }}>
       <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 10, paddingVertical: 6 }}>Modèle IA locale</Text>
       {s.models
         .filter((m) => m.installed || m.tier !== "too_big")
@@ -437,8 +561,9 @@ function ModelPicker({ theme, close, openScreen }: PluginPopoverProps) {
           const dl = m.download;
           const downloading = !m.installed && dl?.state === "running";
           const failed = !m.installed && dl?.state === "error" && dl.error !== CANCELED;
+          const { name, variant } = splitLabel(m.label);
           const label = m.installed
-            ? m.label
+            ? `${m.label}, moteur ${m.engineName}`
             : downloading
               ? `${m.label} : téléchargement ${percent(dl)} %`
               : failed
@@ -457,9 +582,10 @@ function ModelPicker({ theme, close, openScreen }: PluginPopoverProps) {
               style={rowStyle}
             >
               <View style={{ width: 14 }}>{active && <Icon name="Check" size={14} color={c.accent} />}</View>
-              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: m.installed ? c.foreground : c.foregroundMuted, fontSize: 13 }}>
-                {m.label}
-              </Text>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={{ color: m.installed ? c.foreground : c.foregroundMuted, fontSize: 13 }}>{name}</Text>
+                <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{subtitle(m.engineName, variant)}</Text>
+              </View>
               {m.installed ? (
                 m.tier === "recommended" ? <Text style={{ color: c.accent, fontSize: 12 }}>★</Text> : null
               ) : downloading ? (
@@ -493,6 +619,6 @@ function ModelPicker({ theme, close, openScreen }: PluginPopoverProps) {
         <Icon name="Settings" size={14} color={c.foregroundMuted} />
         <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 13 }}>Tous les réglages</Text>
       </Pressable>
-    </View>
+    </ScrollView>
   );
 }

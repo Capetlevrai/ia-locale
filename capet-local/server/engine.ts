@@ -5,16 +5,29 @@ import { createWriteStream, existsSync, readFileSync, writeFileSync } from "node
 import { constants as osConstants, cpus, freemem, setPriority } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { EngineStatus, GpuInfo, GpuVendor } from "../shared/rpc";
-import type { LocalSettings } from "../shared/settings";
+import { streamerModeOf, type LocalSettings } from "../shared/settings";
+import { streamerWanted } from "../shared/streamer";
 import { isRocm, type CatalogModel, type RuntimeVariant } from "./catalog";
-import { detectGpu, detectStreamingApp, processGpuMemory, rocmCard, virtualMemory, vulkanCard } from "./hardware";
+import { detectGpu, processGpuMemory, rocmCard, virtualMemory, vulkanCard } from "./hardware";
 import { ENGINE_PORT, IS_WINDOWS, paths } from "./paths";
 import { ensureChatTemplate } from "./templates";
 
 export interface EnginePlan {
   model: CatalogModel;
-  streamer?: boolean;
-  streamerFiles?: boolean;
+  /** Streaming program seen when the plan was made, or null. */
+  streamingApp: string | null;
+  /** Streamer mode on, any machine: more free VRAM, reduced priority, automatic context capped, no CUDA graphs. */
+  streamerActive: boolean;
+  /** On top of it, the reinforced profile (RTX 4090, Windows, STREAMER_MODELS). */
+  streamer: boolean;
+  /** Automatic mode: what replaces the reinforced profile when too little VRAM is free. Null: refuse to load. */
+  streamerFallback: { ctx: number | null; temperature: number } | null;
+  /** Demo agent: files only. */
+  streamerFiles: boolean;
+  /** llama.cpp on CUDA: record and replay GPU commands. */
+  cudaGraphs: boolean;
+  /** The Glimmer engine is installed and opted in for this model: tried first, see glimmerLaunch. */
+  glimmerReady: boolean;
   exe: string;
   variant: RuntimeVariant;
   speculative: "none" | "mtp" | "dflash";
@@ -37,9 +50,9 @@ export interface EnginePlan {
 const LOG_LINES = 40;
 
 let child: ChildProcess | null = null;
+/** The plan as asked for. load() works on copies when it moves the projector or caps the context. */
 let current: EnginePlan | null = null;
-// OBS can move the projector to the CPU while loading. Compare subsequent
-// requests with the original plan, not its runtime-adjusted copy.
+/** planKey(current), taken before load() can fall back from the reinforced profile. */
 let requestedKey: string | null = null;
 let starting: Promise<void> | null = null;
 /** The plan `starting` is loading. */
@@ -86,6 +99,7 @@ type RuntimeStatus = Omit<EngineStatus, "paused">;
 const status: RuntimeStatus = {
   state: "stopped",
   modelId: null,
+  engineName: null,
   ctx: null,
   speculative: null,
   vision: false,
@@ -143,19 +157,33 @@ export function autoVisionOnCpu(
   return moeOffload(model, vramTotalMiB - 1024, true, false);
 }
 
-/** Resolve the user's choices against what the model and disk allow. */
+/** Models of the reinforced streamer profile. */
+const STREAMER_MODELS = [
+  "mistral5-nemochonk-95b-ortaria-24",
+  "muse-glimmer-1.5-30b-24",
+  "muse-glimmer-1.5-30b-uncensored-24",
+  "swift-qwen4-35b-a3b-24",
+];
+const isRtx4090 = (name: string) => /RTX 4090$/i.test(name.trim());
+
+/**
+ * Resolve the user's choices against what the model and disk allow. `streamingApp` is frozen
+ * in the plan: the engine keeps what it was loaded with until the next load.
+ */
 export function makePlan(
   model: CatalogModel,
   exe: string,
   variant: RuntimeVariant,
   settings: LocalSettings,
   revision: string,
-  gpuVendor: GpuVendor,
-  vramTotalMiB: number | null = null,
+  card: Pick<GpuInfo, "vendor" | "name" | "vramTotalMiB">,
+  streamingApp: string | null,
 ): EnginePlan {
-  const streamer = settings.streamer && IS_WINDOWS && gpuVendor === "nvidia" &&
-    settings.contextMode !== "budget" &&
-    ["mistral5-nemochonk-95b-ortaria-24", "muse-glimmer-1.5-30b-24", "swift-qwen4-35b-a3b-24"].includes(model.id);
+  const { vendor: gpuVendor, vramTotalMiB } = card;
+  const mode = streamerModeOf(settings);
+  const streamerActive = streamerWanted(mode, streamingApp);
+  const streamer = streamerActive && IS_WINDOWS && gpuVendor === "nvidia" && isRtx4090(card.name) &&
+    settings.contextMode !== "budget" && STREAMER_MODELS.includes(model.id);
   const dflashReady = !!model.dflash && existsSync(modelPath(model.dflash.localName));
   let speculative: EnginePlan["speculative"];
   switch (settings.speculative) {
@@ -189,6 +217,8 @@ export function makePlan(
   }
   // llama.cpp b13494 (PR #34486) supports vision + DFlash-2 simultaneously (verified on Muse Glimmer 1.5 at 227 tok/s).
   const vision = settings.vision && !!model.mmproj && existsSync(modelPath(model.mmproj.localName));
+  const ctx = settings.contextMode === "manual" ? settings.contextTokens : null;
+  const temperature = settings.temperature ?? model.sampling.temp;
   return {
     model,
     exe,
@@ -196,12 +226,19 @@ export function makePlan(
     speculative,
     vision,
     visionOnCpu: vision && (settings.visionOnCpu || !!model.forceVisionOnCpu || autoVisionOnCpu(model, gpuVendor, variant, vramTotalMiB)),
+    streamingApp,
+    streamerActive,
     streamer,
-    ctx: streamer ? Math.min(settings.contextMode === "manual" ? settings.contextTokens : 65536, 65536)
-      : settings.contextMode === "manual" ? settings.contextTokens : null,
+    streamerFallback: streamer && mode === "auto" ? { ctx, temperature } : null,
+    streamerFiles: streamerActive && settings.streamerFiles,
+    // Recording the graphs once cut the NVIDIA microphone effect in OBS, whose camera cutout also runs
+    // on CUDA. OBS Enhanced is the same obs64.exe. Next to it they stay off even with the mode off.
+    cudaGraphs: settings.cudaGraphs && !streamerActive && !streamingApp && variant.startsWith("cuda-") && !isOrtaria(model),
+    glimmerReady: model.id in GLIMMER_UBATCH && existsSync(paths.glimmer4090) && existsSync(GLIMMER_EXE),
+    ctx: streamer ? Math.min(ctx ?? 65536, 65536) : ctx,
     budgetMiB: settings.contextMode === "budget" && settings.vramBudgetGb > 0 ? Math.round(settings.vramBudgetGb * 1024) : null,
     revision,
-    temperature: settings.temperature ?? (streamer && speculative === "dflash" ? 0.6 : model.sampling.temp),
+    temperature: settings.temperature === null && streamer && speculative === "dflash" ? 0.6 : temperature,
     amdLinux: isAmdLinuxVulkan(gpuVendor, variant),
   };
 }
@@ -368,21 +405,74 @@ function buildOrtariaEnv(plan: EnginePlan, baseEnv?: NodeJS.ProcessEnv, fastPref
   return env;
 }
 
-// Experimental, locally built sm_89 fork. Never route other models or --fit to it.
-// The marker file also allows it while OBS runs and with vision on the card. Measured 2026-12-25 with OBS
-// recording at 1440p60, high effort, CUDA graphs off: 122 tok/s against 97 for llama.cpp b13494.
-function glimmer4090(plan: EnginePlan, gpu: GpuInfo | null, budget: number | null, live: boolean, free: number | null): string | null {
-  const marked = existsSync(paths.glimmer4090);
-  if (!IS_WINDOWS || (!marked && (live || process.env.CAPET_GLIMMER_4090 !== "1")) ||
-      !gpu || gpu.vendor !== "nvidia" || gpu.index < 0 || !/RTX 4090$/i.test(gpu.name.trim()) ||
-      !plan.variant.startsWith("cuda-") || plan.model.id !== "muse-glimmer-1.5-30b-24" ||
-      plan.speculative !== "dflash" || plan.ctx !== 65536 || plan.budgetMiB !== null ||
-      (marked ? free === null || free < 20500 : (plan.vision && !plan.visionOnCpu) || budget === null || budget < 19500)) return null;
-  const exe = join(paths.runtime, "glimmer-72a7e38-sm89", "llama-server.exe");
-  return existsSync(exe) ? exe : null;
+// Experimental, locally built sm_89 fork of llama.cpp by Ortaria (Glimmer-3090).
+const GLIMMER_EXE = join(paths.runtime, "glimmer-72a7e38-sm89", "llama-server.exe");
+/**
+ * Models it was measured with, and their micro-batch at 128K. Never route other models or --fit to it.
+ * RTX 4090, high effort, OBS open, CUDA graphs off, uncensored model, 8 varied requests: 89 tok/s
+ * against 67 for llama.cpp b13494 (code only: up to 132 against 91).
+ */
+const GLIMMER_UBATCH: Record<string, number> = {
+  "muse-glimmer-1.5-30b-24": 2048,
+  "muse-glimmer-1.5-30b-uncensored-24": 512,
+};
+const GLIMMER_CTX = 131072;
+/**
+ * VRAM at 128K beside the weights and projector (draft model, cache, buffers). The uncensored model
+ * took ~21.7 GiB with -ub 2048 and vision on the card. Not measured at -ub 512, which takes less.
+ */
+const GLIMMER_BESIDE_MIB = 4483;
+/** Kept free after loading, as for --fit. */
+const GLIMMER_KEEP_MIB = 512;
+
+export interface GlimmerLaunch {
+  ctx: number;
+  ubatch: number;
 }
 
-function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean, glimmer: boolean): string[] {
+/** How the Glimmer engine would serve `plan`, or null when llama.cpp must. */
+export function glimmerLaunch(
+  plan: EnginePlan,
+  gpu: Pick<GpuInfo, "vendor" | "index" | "name"> | null,
+  freeMiB: number | null,
+  budgetMiB: number | null,
+): GlimmerLaunch | null {
+  const { model } = plan;
+  const ubatch = GLIMMER_UBATCH[model.id];
+  if (!IS_WINDOWS || !gpu || gpu.vendor !== "nvidia" || gpu.index < 0 || !isRtx4090(gpu.name) || !plan.variant.startsWith("cuda-") ||
+      ubatch === undefined || plan.speculative !== "dflash" || plan.budgetMiB !== null) return null;
+  if (!plan.glimmerReady) {
+    // Bench only (bench4090/README.md): never next to OBS.
+    return process.env.CAPET_GLIMMER_4090 === "1" && model.id === "muse-glimmer-1.5-30b-24" && !plan.streamerActive && !plan.streamingApp &&
+      plan.ctx === 65536 && !visionOnGpu(plan) && budgetMiB !== null && budgetMiB >= 19500
+      ? { ctx: 65536, ubatch }
+      : null;
+  }
+  const ctx = plan.streamerActive ? plan.ctx : plan.ctx ?? GLIMMER_CTX;
+  if (freeMiB === null || (ctx !== 65536 && plan.ctx !== null) || ctx === null) return null;
+  // 20.5 GB is enough at 64K, except for the larger model with its projector on the card and full batches.
+  const enough = ctx === 65536 && (plan.streamerActive || ubatch === 2048);
+  const neededMiB = enough ? 20500 : GLIMMER_BESIDE_MIB + weightsMiB(model, visionOnGpu(plan), false) + GLIMMER_KEEP_MIB;
+  return freeMiB >= neededMiB ? { ctx, ubatch: plan.streamerActive ? 128 : ubatch } : null;
+}
+
+function glimmer4090(plan: EnginePlan, gpu: GpuInfo | null, freeMiB: number | null, budgetMiB: number | null): GlimmerLaunch | null {
+  const launch = glimmerLaunch(plan, gpu, freeMiB, budgetMiB);
+  return launch && existsSync(GLIMMER_EXE) ? launch : null;
+}
+
+/** Engine name shown to the user, for every screen. A new engine only needs its line here. */
+export function engineName(model: Pick<CatalogModel, "engine">, glimmer: boolean): string {
+  if (isOrtaria(model) || glimmer) return "Ortaria";
+  return "llama.cpp";
+}
+
+/** Name of the engine that would serve `plan` if it were loaded now, `freeMiB` of VRAM being free. */
+export function plannedEngineName(plan: EnginePlan, gpu: GpuInfo | null, freeMiB: number | null): string {
+  return engineName(plan.model, glimmer4090(plan, gpu, freeMiB, freeMiB === null ? null : freeMiB - 1024) !== null);
+}
+
+function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean, glimmer: GlimmerLaunch | null): string[] {
   const kv = plan.model.kvCacheType ?? "q8_0";
   const { model } = plan;
   const isMetal = plan.variant === "metal";
@@ -398,7 +488,7 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean, glimme
     "-np", "1",
     // Bench 2026-10-17 (Swift IQ4_XS, 34K prompt): ub 512 reads context 20% faster
     // than ub 128 for ~7K less context; ub 1024 adds nothing.
-    "-b", "2048", "-ub", plan.streamer ? "128" : glimmer ? "2048" : "512",
+    "-b", "2048", "-ub", glimmer ? String(glimmer.ubatch) : plan.streamer ? "128" : "512",
     // RAM: a model fully on the GPU keeps no mapped copy in RAM (14 GB -> 1 GB). MoE experts
     // left on the CPU are read from the mapped file instead: copied, they counted ~10 GB
     // against Windows' commit limit on a 10 GB card (laptop engine crashed at 2.6 GB free).
@@ -649,7 +739,7 @@ const STREAMING_AUTO_MARGIN_MIB = 2560;
 /** Ortaria keeps 1.5 GiB free above OBS's live usage (~2.2–2.5 GiB free total) to minimize RAM swap on 32 GB PCs. */
 const STREAMING_ORTARIA_MARGIN_MIB = 1536;
 /** Cap auto context to 64K while OBS/Streamlabs is active so --fit never eats all VRAM (e.g. 373K on Muse 1.5). */
-const STREAMING_MAX_AUTO_CTX = 65536;
+export const STREAMING_MAX_AUTO_CTX = 65536;
 
 // Windows CPU priority does not change the WDDM scheduling class.
 // Target the engine only. A driver without this API must still be able to start.
@@ -696,13 +786,13 @@ async function launch(
   superseded: () => boolean,
   ortariaExpertsOverride?: number,
   lowPriority = false,
-  glimmerExe: string | null = null,
+  glimmer: GlimmerLaunch | null = null,
   fastPrefill = false,
 ): Promise<"ok" | "memory" | "error"> {
   const ortaria = isOrtaria(plan.model);
-  const exe = glimmerExe ?? plan.exe;
-  const args = ortaria ? buildOrtariaArgs(plan, ortariaExpertsOverride) : [...buildArgs(plan, marginMiB, offload, !!glimmerExe), ...pin.args];
-  const spawnEnv = ortaria ? buildOrtariaEnv(plan, pin.env, fastPrefill) : glimmerExe ? {
+  const exe = glimmer ? GLIMMER_EXE : plan.exe;
+  const args = ortaria ? buildOrtariaArgs(plan, ortariaExpertsOverride) : [...buildArgs(plan, marginMiB, offload, glimmer), ...pin.args];
+  let spawnEnv = ortaria ? buildOrtariaEnv(plan, pin.env, fastPrefill) : glimmer ? {
     ...pin.env, LLAMA_P11_L1: "1", LLAMA_P11_L2: "2", LLAMA_P11_L3: "0",
     LLAMA_P11_L5: "1", LLAMA_P11_FAST_TOPP: "1", LLAMA_P12_R: "0",
   } : pin.env;
@@ -718,10 +808,10 @@ async function launch(
     }
     if (!ortaria && plan.variant.startsWith("cuda-")) {
       args.push("--no-warmup");
-      // Avoid the transient NVIDIA Audio Effects bypass observed on first
-      // generation with CUDA graph capture. Scope this to the child process.
-      if (spawnEnv) spawnEnv.GGML_CUDA_DISABLE_GRAPHS = "1";
     }
+  }
+  if (!ortaria && !plan.cudaGraphs && plan.variant.startsWith("cuda-")) {
+    spawnEnv = { ...(spawnEnv ?? process.env), GGML_CUDA_DISABLE_GRAPHS: "1" };
   }
   const logName = ortaria ? "ds4-server.log" : "llama-server.log";
   const log = createWriteStream(join(paths.logs, logName), { flags: "w" });
@@ -761,6 +851,7 @@ async function launch(
     if (code === DRIVER_CRASH_CODE && pin.crashKey) saveCalibration(pin.crashKey, 1);
     if (child !== proc) return;
     child = null;
+    status.engineName = null;
     // Died without being asked to, and not for lack of memory: this ROCm build and this PC don't get along.
     if (isRocm(plan.variant) && !memoryFailure) rocmDead.add(plan.exe);
     // Out of memory on a request: the calibrated margin was too tight for this PC.
@@ -804,7 +895,10 @@ async function launch(
         }
       }
     }
-    if (!superseded()) status.state = "ready";
+    if (!superseded()) {
+      status.engineName = engineName(plan.model, !!glimmer);
+      status.state = "ready";
+    }
     return "ok";
   } catch (error) {
     if (!superseded()) {
@@ -819,10 +913,18 @@ async function launch(
   }
 }
 
-/** What makes two plans the same engine launch. */
+/** What makes two plans the same engine launch: only what changes how it runs, not the settings revision. */
 function planKey(plan: EnginePlan): string {
-  const { model, exe, variant, speculative, vision, visionOnCpu, ctx, budgetMiB, revision, temperature } = plan;
-  return JSON.stringify([model.id, exe, variant, speculative, vision, visionOnCpu, ctx, budgetMiB, revision, temperature, plan.streamer, plan.streamerFiles]);
+  const { model, exe, variant, speculative, vision, visionOnCpu, ctx, budgetMiB, temperature } = plan;
+  return JSON.stringify([
+    model.id, exe, variant, speculative, vision, visionOnCpu, ctx, budgetMiB, temperature,
+    plan.streamerActive, plan.streamer, plan.streamerFiles, plan.cudaGraphs, plan.glimmerReady,
+  ]);
+}
+
+/** Loaded, and loading `plan` would change nothing. */
+export function isServing(plan: EnginePlan): boolean {
+  return isReady() && requestedKey === planKey(plan);
 }
 
 /**
@@ -831,8 +933,9 @@ function planKey(plan: EnginePlan): string {
  * and loads the new one: the latest choice wins, never silently the older one.
  */
 export function start(plan: EnginePlan): Promise<void> {
-  // Reapplying an unchanged streamer profile must not evict the model or its KV cache.
-  if (plan.streamer && isReady() && requestedKey === planKey(plan)) {
+  // Reapplying settings that change nothing must not evict the model or its KV cache.
+  if (isServing(plan)) {
+    status.appliedRevision = plan.revision;
     return Promise.resolve();
   }
   if (starting && startingPlan && planKey(startingPlan) === planKey(plan)) return starting;
@@ -866,6 +969,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     Object.assign(status, {
       state: "starting",
       modelId: plan.model.id,
+      engineName: null,
       ctx: plan.ctx,
       speculative: plan.speculative,
       vision: plan.vision,
@@ -881,23 +985,29 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     // grace period on every swap, restart or superseded load.
     if (!plan.streamer || isOrtaria(plan.model) || mine !== 1) await new Promise((resolve) => setTimeout(resolve, 1500));
     const gpuInfo = await detectGpu();
-    const streamingApp = (await detectStreamingApp()) ?? (plan.streamer ? "Mode streamer" : null);
+    const streaming = plan.streamerActive;
     const freeBefore = gpuInfo?.vramFreeMiB ?? null;
+    if (plan.streamer && plan.streamerFallback && (freeBefore === null || freeBefore < 20480)) {
+      // Automatic mode never refuses to load: keep the common settings. Changed in place, so that
+      // currentPlan() stays the object the caller holds.
+      Object.assign(plan, plan.streamerFallback, { streamer: false });
+      status.ctx = plan.ctx;
+    }
     if (plan.streamer && (freeBefore === null || freeBefore < 20480)) {
       status.state = "error";
       status.error = "Mode streamer : moins de 20 Gio de VRAM disponibles ou mesure impossible. Chargement annulé pour protéger OBS.";
       throw new Error(status.error);
     }
     // What the engine may put in VRAM: the budget, or nearly all free VRAM in auto mode.
-    // When OBS/Streamlabs is open, reserve 2.5 GiB extra headroom so NVENC and browser sources never stutter.
+    // In streamer mode, reserve 2.5 GiB extra headroom so NVENC and browser sources never stutter.
     const amdTight = plan.amdLinux && plan.speculative === "none";
-    const autoMarginMiB = streamingApp
+    const autoMarginMiB = streaming
       ? (isOrtaria(plan.model) ? STREAMING_ORTARIA_MARGIN_MIB : STREAMING_AUTO_MARGIN_MIB)
       : (amdTight ? AMD_LINUX_FIT_MARGIN_MIB : 1024);
     let budgetMiB = plan.budgetMiB ?? (freeBefore !== null ? freeBefore - autoMarginMiB : null);
     // Under live-streaming pressure, move dense-model vision projector to CPU automatically if GPU VRAM is tight,
     // and cap auto context to 64K so llama.cpp --fit never blows past the OBS headroom (e.g. 373K on Muse 1.5).
-    if (streamingApp && !isOrtaria(plan.model)) {
+    if (streaming && !isOrtaria(plan.model)) {
       if (
         plan.vision &&
         !plan.visionOnCpu &&
@@ -905,17 +1015,15 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         weightsMiB(plan.model, true, plan.speculative === "dflash") + OVERHEAD_MIB + 1024 > budgetMiB
       ) {
         plan = { ...plan, visionOnCpu: true };
-        current = plan;
       }
       if (plan.ctx === null && budgetMiB !== null) {
         const est = estimateCtx(plan.model, budgetMiB, visionOnGpu(plan), plan.speculative === "dflash");
         const capped = Math.max(MIN_CTX, Math.min(STREAMING_MAX_AUTO_CTX, est || STREAMING_MAX_AUTO_CTX));
         plan = { ...plan, ctx: capped };
-        current = plan;
       }
     }
-    if (streamingApp && !status.notice) {
-      status.notice = `${streamingApp} détecté : priorité réduite demandée. En mode auto, marge VRAM visée de ${isOrtaria(plan.model) ? "1,5" : "2,5"} Gio.`;
+    if (streaming && !status.notice) {
+      status.notice = `${plan.streamingApp ? `${plan.streamingApp} détecté` : "Mode streamer"} : priorité réduite demandée. En mode auto, marge VRAM visée de ${isOrtaria(plan.model) ? "1,5" : "2,5"} Gio.`;
     }
     const minMiB = minBudgetMiB(plan.model, visionOnGpu(plan), plan.speculative === "dflash");
 
@@ -935,9 +1043,9 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     }
 
     // Automatic context only: give back the VRAM --fit left unused last time on this GPU.
-    // Disabled on Metal, Ortaria, and while OBS/Streamlabs is active (so live headroom stays intact).
+    // Disabled on Metal, Ortaria, and in streamer mode (so live headroom stays intact).
     const isMetal = plan.variant === "metal";
-    const calibrate = !isMetal && !isOrtaria(plan.model) && !streamingApp && plan.ctx === null && budgetMiB !== null && freeBefore !== null && !!gpuInfo;
+    const calibrate = !isMetal && !isOrtaria(plan.model) && !streaming && plan.ctx === null && budgetMiB !== null && freeBefore !== null && !!gpuInfo;
     const key = gpuInfo ? calibrationKey(plan, gpuInfo.name) : "";
     let adjustMiB = calibrate ? storedAdjust(key) : 0;
     let recalibrated = false;
@@ -947,7 +1055,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     // The 2048-token prefill buffer needs ~400 MiB more. Keep the 128K preset,
     // automatic sizing, OBS protection and explicit budgets unchanged.
     let fastPrefill = process.env.CAPET_MISTRAL_4090 === "1" && IS_WINDOWS &&
-      !streamingApp && gpuInfo?.vendor === "nvidia" && /RTX 4090$/i.test(gpuInfo.name.trim()) &&
+      !streaming && !plan.streamingApp && gpuInfo?.vendor === "nvidia" && /RTX 4090$/i.test(gpuInfo.name.trim()) &&
       plan.model.id === "mistral5-nemochonk-95b-ortaria-24" && plan.ctx === 65536 &&
       plan.budgetMiB === null && !vmCapped && freeBefore !== null && freeBefore >= 23200 &&
       plan.speculative === "mtp";
@@ -966,7 +1074,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     // so we reserve the draft weights + ~512 MiB KV/compute headroom in marginMiB to avoid OOM on first request.
     const dflashUnaccounted = plan.speculative === "dflash" && plan.model.dflash ? Math.ceil(plan.model.dflash.size / MIB) + 512 : 0;
     const fitUnaccounted = (amdTight || isMetal ? 0 : FIT_UNACCOUNTED_MIB + (hasPle(plan.model) ? 650 : 0)) + dflashUnaccounted;
-    let glimmerExe = vmCapped ? null : glimmer4090(plan, gpuInfo, budgetMiB, !!streamingApp, freeBefore);
+    let glimmer = vmCapped ? null : glimmer4090(plan, gpuInfo, freeBefore, budgetMiB);
     for (;;) {
       const marginMiB = budgetMiB !== null && freeBefore !== null ? Math.max(512, freeBefore - budgetMiB + fitUnaccounted - adjustMiB) : 1024;
       const offload = !isMetal && plan.ctx === null && budgetMiB !== null &&
@@ -979,17 +1087,19 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
           : `Une partie du modèle tourne sur le processeur pour garder ${ctxK}K de contexte (modèle MoE : la vitesse reste bonne).`;
       }
       if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
+      // Glimmer runs at the context it was measured with; llama.cpp, after it, at the one of the plan.
+      status.ctx = glimmer?.ctx ?? plan.ctx;
       const outcome = await launch(
-        plan,
+        glimmer ? { ...plan, ctx: glimmer.ctx } : plan,
         marginMiB,
         freeBefore,
         offload,
         pin,
-        calibrate ? key : "",
+        calibrate && !glimmer ? key : "",
         superseded,
         isOrtaria(plan.model) ? ortariaExperts : undefined,
-        !!streamingApp,
-        memoryRetried ? null : glimmerExe,
+        streaming,
+        glimmer,
         fastPrefill,
       );
       if (superseded()) {
@@ -997,7 +1107,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         throw new Superseded("Chargement remplacé par un autre.");
       }
       if (outcome === "ok") {
-        const leftover = calibrate && budgetMiB !== null && status.vramUsedMiB !== null ? budgetMiB - status.vramUsedMiB : 0;
+        const leftover = calibrate && !glimmer && budgetMiB !== null && status.vramUsedMiB !== null ? budgetMiB - status.vramUsedMiB : 0;
         // Part of the model off the card looks like VRAM left unused: never calibrate on it.
         const spilled = sharedAfterLoadMiB !== null && sharedAfterLoadMiB >= SHARED_SPILL_MIB;
         if (spilled) {
@@ -1027,11 +1137,13 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         }
         return;
       }
-      if (glimmerExe) {
-        // The fork did not start: the regular llama.cpp takes over.
-        glimmerExe = null;
+      if (glimmer) {
+        // The fork did not start: the regular llama.cpp takes over, once the driver gave the VRAM back.
+        glimmer = null;
+        status.notice ??= "Le moteur Ortaria n'a pas démarré : llama.cpp a pris le relais, avec le contexte prévu pour lui.";
         status.state = "starting";
         status.error = null;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
         continue;
       }
       if (outcome === "memory" && adjustMiB > 0) {
@@ -1078,6 +1190,7 @@ export function cancelPendingStart(): void {
 export async function stop(keepError = false): Promise<void> {
   const proc = child;
   child = null;
+  status.engineName = null;
   if (!keepError) {
     status.state = "stopped";
     status.error = null;

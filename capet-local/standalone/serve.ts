@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { output, ZodType } from "zod";
 import contribute from "../index.server";
 import { paths } from "../server/paths";
+import { setSettingsFile } from "../server/settings-file";
 
 export const SETTINGS_FILE = join(paths.base, "settings.json");
 
@@ -65,6 +66,7 @@ const host: PluginServerContext = {
   registerUsageSource() {},
 };
 
+setSettingsFile(SETTINGS_FILE);
 const dispose = contribute(host);
 watchFile(SETTINGS_FILE, { interval: 2000 }, notify);
 // The plugin writes OMP's config when the settings change or a model loads. Here nothing

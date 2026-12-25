@@ -1,6 +1,7 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import type { Speculative } from "./settings";
+import { StreamerModeSchema, type Speculative } from "./settings";
+import type { StreamerStatus } from "./streamer";
 
 export type GpuVendor = "nvidia" | "amd" | "intel" | "apple" | "other";
 
@@ -49,6 +50,10 @@ export interface ModelStatus {
   tier: ModelTier;
   /** True when the PC lacks the system RAM required for this model (e.g. < 32 GB for 8 GB VRAM MoE). */
   ramTooLow?: boolean;
+  /** Engine that would serve this model if it were loaded now: "llama.cpp", "Ortaria"… */
+  engineName: string;
+  /** Served by an engine of its own (ds4-server), which llama.cpp's options don't reach. */
+  ownEngine: boolean;
   installed: boolean;
   download: Progress | null;
   features: { mtp: boolean; dflash: boolean; dflashLabel?: "DFlash" | "DFlash-2"; vision: boolean; forceVisionOnCpu?: boolean };
@@ -85,6 +90,8 @@ export interface EngineStatus {
   paused: boolean;
   state: EngineState;
   modelId: string | null;
+  /** Engine really running (llama.cpp after a fallback), null while none is ready. */
+  engineName: string | null;
   ctx: number | null;
   speculative: Exclude<Speculative, "auto"> | null;
   vision: boolean;
@@ -112,8 +119,13 @@ export interface Status {
   omp: { installed: boolean; version: string | null };
   node: boolean;
   models: ModelStatus[];
+  /** Model the next start loads: `engine.modelId` keeps the last loaded one. */
+  selectedModelId: string | null;
   mcp: McpStatus[];
   engine: EngineStatus;
+  streamer: StreamerStatus;
+  /** Revision of the saved settings: a screen that holds another one reads them again. */
+  settingsRevision: string;
   /** Budget choices (whole GB) for the selected model, with the context each would give. */
   budgetOptions: { gb: number; estCtx: number }[];
   gatewayUrl: string;
@@ -207,6 +219,28 @@ export const applyRpc = defineRpc({
   name: "local.apply",
   input: z.object({}),
   output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+/**
+ * toggle flips what the mode asks for now, without reloading. apply reloads the loaded model with
+ * the saved settings, after the answers in progress. cancel gives that reload up.
+ */
+export const StreamerCommandSchema = z.union([
+  z.object({ action: z.enum(["toggle", "apply", "cancel"]) }),
+  z.object({ mode: StreamerModeSchema }),
+]);
+export type StreamerCommand = z.infer<typeof StreamerCommandSchema>;
+
+export interface StreamerReply {
+  ok: boolean;
+  message?: string;
+  streamer: StreamerStatus;
+}
+
+export const streamerRpc = defineRpc({
+  name: "local.streamer",
+  input: StreamerCommandSchema,
+  output: z.custom<StreamerReply>(),
 });
 
 export const stopRpc = defineRpc({

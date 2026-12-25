@@ -1,17 +1,17 @@
 # Démonstration sur OBS Enhanced et Paseo
 
-Dans IA locale, section « Mémoire de travail », activer **Mode streamer**, sélectionner Muse Glimmer 1.5 30B 24 Go ou Mistral 5 Turbo Ortaria, puis appliquer. Ouvrir une conversation. Attendre la fin de la réponse avant de sélectionner l’autre modèle et d’appliquer. Une seule instance du moteur occupe la carte à la fois. Un changement implique de relire les poids et les instructions de la conversation.
+Dans IA locale, section « Mémoire de travail », laisser **Mode streamer** sur Automatique (il s'active quand OBS est ouvert au chargement) ou choisir Activé, sélectionner Muse Glimmer 1.5 30B 24 Go (officiel ou non censuré), Swift Qwen4 24 Go ou Mistral 5 Turbo Ortaria, puis appliquer. Ouvrir une conversation. Attendre la fin de la réponse avant de sélectionner l’autre modèle et d’appliquer. Une seule instance du moteur occupe la carte à la fois. Un changement implique de relire les poids et les instructions de la conversation.
 
-Le mode cible Windows et la RTX 4090. Il conserve les contextes manuels plus petits et limite le contexte à 65 536 tokens. Le mode Budget VRAM garde son fonctionnement habituel et désactive le profil matériel. Les autres modèles gardent leurs réglages.
+Sur toutes les machines, le mode garde de la VRAM libre, réduit la priorité, plafonne le contexte automatique à 65 536 tokens et coupe les graphes CUDA. La suite décrit le profil renforcé, qui cible Windows et la RTX 4090. Il conserve les contextes manuels plus petits et limite le contexte à 65 536 tokens. Le mode Budget VRAM garde son fonctionnement habituel et désactive le profil matériel. Les autres modèles n'ont que les réglages communs.
 
 - Le moteur demande une priorité CPU et GPU réduite. La vérification de la classe WDDM est inscrite dans le journal du moteur. OBS reste inchangé.
-- Après arrêt du moteur précédent, une lecture indisponible ou inférieure à 20 Gio de VRAM libre bloque le chargement. Cette mesure ponctuelle ne garantit aucune réserve pendant toute la session.
+- Après arrêt du moteur précédent, une lecture indisponible ou inférieure à 20 Gio de VRAM libre bloque le chargement si le mode est sur Activé. En Automatique, seuls les réglages communs s'appliquent. Cette mesure ponctuelle ne garantit aucune réserve pendant toute la session.
 - Muse conserve DFlash-2 en mode automatique si le brouillon est installé. Température par défaut de 0,6 avec DFlash, micro-lots de 128 et démarrage CUDA sans échauffement.
 - Mistral conserve MTP en automatique, limite le cache à 5 000 experts, utilise des lots de 512 et reporte la préparation de la vision. Sous 28 Gio de RAM disponible, les experts sont lus à la demande sur SSD. Un long prompt peut alors être très lent.
 
 **Agent de démo — fichiers** est un choix séparé pour IA locale. Après application, ouvrir une nouvelle conversation. Le profil conserve les outils de lecture, édition et création de fichiers avec leurs schémas d’origine. Le terminal, la recherche web, les compétences et les MCP sont écartés pour réduire le prompt. Les messages et l’historique sont conservés. Ce profil ne constitue pas un bac à sable. Travailler dans un dossier dédié à la démo.
 
-Pour retrouver tous les outils, décocher Agent de démo, appliquer et ouvrir une nouvelle conversation. Pour revenir au fonctionnement habituel, désactiver Mode streamer, appliquer et ouvrir une nouvelle conversation. Ces deux options sont désactivées par défaut. Aucun changement de collection, de filtre audio ou de profil OBS n’est requis.
+Pour retrouver tous les outils, décocher Agent de démo, appliquer et ouvrir une nouvelle conversation. Pour revenir au fonctionnement habituel, passer Mode streamer sur Désactivé, appliquer et ouvrir une nouvelle conversation. Les graphes CUDA restent alors coupés tant qu'OBS est ouvert au chargement. Par défaut, le mode est sur Automatique et l'agent de démo désactivé. Aucun changement de collection, de filtre audio ou de profil OBS n’est requis.
 
 ## Muse avec DFlash-2 · vérification du 24 décembre 2026
 
