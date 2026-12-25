@@ -203,6 +203,8 @@ export interface CatalogModel {
    * (128 x 160003584 values; Q4_1 = 20 bytes per 32 values, Q4_0 = 18).
    */
   embeddedPleBytes?: number;
+  /** Local name of an earlier download that holds `main` and `ple` in one file, same weights: still served as it is. */
+  wholeName?: string;
   mmproj?: HfFile;
   /** Optional LoRA adapter applied via `--lora-scaled` (e.g. AtomicChat 102 MB uncensored LoRA on Mac 24 GB). */
   lora?: HfFile & { scale: number };
@@ -440,7 +442,7 @@ const MISTRAL5_COMPAT = {
 const MISTRAL5_SAMPLING = { temp: 1.0, topP: 1.0, topK: 0, minP: 0.005 };
 
 /** AtomicChat's Mistral 5 (NemoChonk-Nano-95B-A7B-Preview) repo, pinned for exact size & SHA-256. */
-const NEMOCHONK_BASE_REVISION = "33135485d074dfb14ae97e65f0c42b35b320fa89";
+const NEMOCHONK_BASE_REVISION = "bdfb367d5cc359c787bd7a92492c6751d737915c";
 
 /** Official ggml-org Q8_0 vision projector for Mistral 5 NemoChonk (1.70 GiB, runs on CPU to keep MoE experts in VRAM). */
 const MISTRAL5_MMPROJ: HfFile = {
@@ -537,8 +539,10 @@ const ATOMICCHAT_LORA: HfFile & { scale: number } = {
  * 2026-12-05: every GGUF was re-quantized from a stronger edit (refusal direction at scale 1.8
  * instead of 1.1) and pushed under the same file names. Was 0217a7f2 (scale 1.1); the local
  * names carry "-r2" so a file from that revision is not taken for the new one (HfFile.replaces).
+ * 2026-12-08: same weights, cut in two (n-gram table apart); the single files of cad1f6be answer
+ * 403 since. Main moved on to other weights ("v6", 2026-12-11), never measured here.
  */
-const ATOMICCHAT_REVISION = "cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681";
+const ATOMICCHAT_REVISION = "95e7771c7eddf10c46201b6f425bf03d353b175c";
 
 const SWIFT_MMPROJ: HfFile = {
   repo: "ukisai/Swift-1.5-Qwen3.8-27B-GGUF",
@@ -983,14 +987,22 @@ export const MODELS: CatalogModel[] = [
     // 16 GB sim: 80 tok/s (64.3% MTP), 22/42 layers overflowing, peak 14.5 GB VRAM.
     main: {
       repo: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
-      file: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf",
+      file: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00001-of-00002.gguf",
       revision: ATOMICCHAT_REVISION,
-      size: 35430220064,
-      sha256: "b67d10ea4ec58280bf634092cd95f41dd3ae76c2cafde725998525240286f30b",
-      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-r2.gguf",
+      size: 22629933344,
+      sha256: "e7b03195f657e6e226fc2357efa631821794abc744bbbef049685f58c892cf47",
+      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-r2-00001-of-00002.gguf",
       replaces: ["Qwen4-35B-A3B-Uncensored-AD-IQ4_XS.gguf"],
     },
-    embeddedPleBytes: 12800286720,
+    ple: {
+      repo: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      file: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00002-of-00002.gguf",
+      revision: ATOMICCHAT_REVISION,
+      size: 12800286912,
+      sha256: "e9fc67c0527a3c4f3e38f58da39378a276bd32f9b4583968964c75e45ac0b1f4",
+      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-r2-00002-of-00002.gguf",
+    },
+    wholeName: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-r2.gguf",
     mmproj: QWEN4_MMPROJ,
     mtp: true,
     mtpDraftMax: 2,
@@ -1011,14 +1023,22 @@ export const MODELS: CatalogModel[] = [
     // 54-66 tok/s (57.2% MTP), 29/42 layers overflowing, Tetris first-shot clean (0 JS errors).
     main: {
       repo: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
-      file: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf",
+      file: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf",
       revision: ATOMICCHAT_REVISION,
-      size: 31088349472,
-      sha256: "1c18a64d3ed618692cd98a254294b570e67575808a6ccba82ec774bde3cb96b5",
-      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-r2.gguf",
+      size: 19568091424,
+      sha256: "01b51176e0db57c35c32a3c4b82f7119fb02a32f7a0f81fdfc7ff222693cb75f",
+      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-r2-00001-of-00002.gguf",
       replaces: ["Qwen4-35B-A3B-Uncensored-AD-IQ3_S.gguf"],
     },
-    embeddedPleBytes: 11520258048,
+    ple: {
+      repo: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      file: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00002-of-00002.gguf",
+      revision: ATOMICCHAT_REVISION,
+      size: 11520258240,
+      sha256: "49b857ad091ade192fedea77effbb613853803ec78cfef2a021d0502106ad089",
+      localName: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-r2-00002-of-00002.gguf",
+    },
+    wholeName: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-r2.gguf",
     mmproj: QWEN4_MMPROJ,
     mtp: true,
     mtpDraftMax: 2,

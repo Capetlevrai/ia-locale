@@ -149,6 +149,14 @@ export function ownModelPath(localName: string): string {
   return join(paths.models, localName);
 }
 
+/** The single file an earlier version downloaded in place of `main` and `ple` (CatalogModel.wholeName), when it serves. */
+export function wholeFile(model: Pick<CatalogModel, "main" | "ple" | "wholeName">): string | null {
+  if (!model.wholeName) return null;
+  if ([model.main, model.ple].every((f) => !f || existsSync(modelPath(f.localName)))) return null;
+  const file = modelPath(model.wholeName);
+  return existsSync(file) ? file : null;
+}
+
 /**
  * What the plugin itself wrote for a model file. Never what a « .path » pointer leads to: that
  * file is the user's, and stays when the model is deleted.
@@ -532,12 +540,12 @@ export function plannedEngineName(plan: EnginePlan, gpu: GpuInfo | null, freeMiB
   return engineName(plan.model, glimmer4090(plan, gpu, freeMiB) !== null);
 }
 
-function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean, glimmer: GlimmerLaunch | null): string[] {
+export function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean, glimmer: GlimmerLaunch | null): string[] {
   const kv = plan.model.kvCacheType ?? "q8_0";
   const { model } = plan;
   const isMetal = plan.variant === "metal";
   const args = [
-    "-m", modelPath(model.main.localName),
+    "-m", wholeFile(model) ?? modelPath(model.main.localName),
     "--host", "127.0.0.1",
     "--port", String(ENGINE_PORT),
     "--alias", model.id,
@@ -564,7 +572,7 @@ function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean, glimme
     "--load-mode", plan.streamer && plan.variant.startsWith("cuda-") ? "dio" : model.loadMode ?? (isMetal || (model.moe && (offload || plan.ctx !== null) && !plan.amdLinux) ? "mmap" : "none"),
     // Lazy tensors (e.g. Qwen4 per_layer_token_embd Engram, separate --ple or embedded) are
     // automatically mmapped on CPU by llama.cpp b12977 without -ot; passing -ot aborts --fit.
-    ...(model.ple ? ["--ple", modelPath(model.ple.localName)] : []),
+    ...(model.ple && !wholeFile(model) ? ["--ple", modelPath(model.ple.localName)] : []),
     ...(hasPle(model) ? ["--lazy-mode", "on"] : []),
     ...(model.lora ? ["--lora-scaled", `${modelPath(model.lora.localName)}:${model.lora.scale}`] : []),
     ...(model.chatTemplateFile ? ["--chat-template-file", ensureChatTemplate(model.chatTemplateFile)] : []),

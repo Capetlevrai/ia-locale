@@ -163,7 +163,8 @@ export default function contribute(server: PluginServerContext) {
     if (isBasalt(model) && !basaltEligible(await gpu())) {
       return { ok: false, message: `${model.label} demande Windows x64, une carte NVIDIA RTX 50 (Blackwell) et un pilote 580 ou plus récent.` };
     }
-    const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : modelFiles(model);
+    const whole = !!engine.wholeFile(model);
+    const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : modelFiles(model).filter((f) => !whole || (f !== model.main && f !== model.ple));
     if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
     dropReplaced(files);
     // A file the user keeps elsewhere (.path pointer) is used where it is. Everything written goes to our own folder.
@@ -288,7 +289,8 @@ export default function contribute(server: PluginServerContext) {
   }
 
   function modelInstalled(model: CatalogModel): boolean {
-    return requiredModelFiles(model).every((file) => existsSync(engine.modelPath(file.localName)));
+    const whole = !!engine.wholeFile(model);
+    return requiredModelFiles(model).filter((file) => !whole || (file !== model.main && file !== model.ple)).every((file) => existsSync(engine.modelPath(file.localName)));
   }
 
   /**
@@ -300,7 +302,7 @@ export default function contribute(server: PluginServerContext) {
    */
   function filesToDelete(model: CatalogModel): string[] {
     if (model.lora) return engine.ownModelFiles(model.lora.localName);
-    const names = [model.main.localName];
+    const names = [model.main.localName, ...(model.wholeName ? [model.wholeName] : [])];
     const otherActive = (other: CatalogModel) =>
       other.main.localName !== model.main.localName &&
       (existsSync(engine.modelPath(other.main.localName)) ||
