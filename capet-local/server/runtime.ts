@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { chmodSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { isRocm, ORTARIA_RUNTIME, ROCM, RUNTIME, STRATA_RUNTIME, type CatalogModel, type RuntimeVariant } from "./catalog";
+import { basaltExe, isBasaltEntry } from "./basalt-install";
+import { BASALT_RUNTIME } from "./basalt-catalog";
 import { isRunning, jobProgress, startJob } from "./download";
 import { EXE, IS_MAC, IS_WINDOWS, paths } from "./paths";
 
@@ -35,6 +37,7 @@ function runtimeDir(variant: RuntimeVariant): string {
 
 export function runtimeLabel(variant: RuntimeVariant, preferredTag?: string, engineType?: CatalogModel["engine"], glimmer = false): string {
   if (glimmer) return `Ortaria Glimmer (${variant.toUpperCase()})`;
+  if (engineType === "basalt") return `Basalt ${BASALT_RUNTIME.tag}`;
   if (engineType === "ortaria") return `Ortaria ds4-server (${preferredTag ?? variant.toUpperCase()})`;
   if (engineType === "strata") return `Strata ${STRATA_RUNTIME.dirName.replace("strata-", "")} (CUDA)`;
   if (preferredTag) return `llama.cpp ${preferredTag} (${variant.toUpperCase()})`;
@@ -62,6 +65,7 @@ export function findServerExe(variant: RuntimeVariant, preferredTag?: string, en
     const dir = join(paths.runtime, preferredTag ?? STRATA_RUNTIME.dirName);
     return hasStrataBundle(dir) ? join(dir, STRATA_LAUNCHER) : null;
   }
+  if (engineType === "basalt") return basaltExe();
   if (engineType === "ortaria") {
     const override = process.env.CAPET_ORTARIA_BIN?.trim();
     if (override && existsSync(override)) return override;
@@ -274,7 +278,7 @@ export async function installRuntime(variant: RuntimeVariant): Promise<void> {
     // An engine of another llama.cpp version is never used again: about 1 GB each. One still
     // running (Windows locks its files) stays until the next engine install.
     for (const entry of readdirSync(paths.runtime)) {
-      if (entry.startsWith(`${RUNTIME.tag}-`) || entry.startsWith(`${ROCM.tag}-`) || entry.startsWith("pr35028-") || entry.startsWith("ortaria-") || entry === "_download_ortaria" || entry.startsWith("strata-") || entry === "_download_strata") continue;
+      if (entry.startsWith(`${RUNTIME.tag}-`) || entry.startsWith(`${ROCM.tag}-`) || entry.startsWith("pr35028-") || entry.startsWith("ortaria-") || entry === "_download_ortaria" || entry.startsWith("strata-") || entry === "_download_strata" || isBasaltEntry(entry)) continue;
       try {
         rmSync(join(paths.runtime, entry), { recursive: true, force: true });
       } catch {

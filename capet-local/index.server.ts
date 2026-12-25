@@ -25,6 +25,9 @@ import { streamerStatus, streamerWanted, toggledMode, type StreamerStatus } from
 import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ORTARIA_RUNTIME, ROCM, RUNTIME, STRATA_RUNTIME, type CatalogModel, type HfFile, type RuntimeVariant } from "./server/catalog";
 import { cancelJob, diskFree, diskSpaceProblem, hfUrl, isRunning, jobProgress, startJob } from "./server/download";
 import { cancelMtpPatch, isMtpPatchRunning, mtpPatchProgress, probeMtpState, startMtpPatchJob } from "./server/mtp-graft";
+import { isBasalt, mayRecommend, rankBasalt, servingModel, forgetBasaltFailures } from "./server/basalt";
+import { BASALT_RUNTIME, basaltEligible } from "./server/basalt-catalog";
+import { basaltExe, basaltRuntimeDownload, cancelBasaltInstall, installBasaltRuntime } from "./server/basalt-install";
 import * as engine from "./server/engine";
 import { callsInFlight, gatewayError, recentCalls, startGateway, stopGateway } from "./server/gateway";
 import * as stats from "./server/stats";
@@ -157,6 +160,9 @@ export default function contribute(server: PluginServerContext) {
     if (model.engine === "strata" && !strataEligible(await gpu(), ramGb)) {
       return { ok: false, message: strataNeeds(model) };
     }
+    if (isBasalt(model) && !basaltEligible(await gpu())) {
+      return { ok: false, message: `${model.label} demande Windows x64, une carte NVIDIA RTX 50 (Blackwell) et un pilote 580 ou plus récent.` };
+    }
     const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : modelFiles(model);
     if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
     dropReplaced(files);
@@ -191,9 +197,34 @@ export default function contribute(server: PluginServerContext) {
       void installStrataRuntime().then(launchModelJob).catch(() => {});
       return { ok: true, files: [STRATA_RUNTIME.launcher.asset, STRATA_RUNTIME.engine.asset, ...files.map((f) => f.localName)] };
     }
+    if (isBasalt(model) && !basaltExe()) {
+      void installBasalt().then(launchModelJob, () => {});
+      return { ok: true, files: [...BASALT_RUNTIME.archives.map((a) => a.name), ...files.map((f) => f.localName)] };
+    }
     launchModelJob();
     return { ok: true, files: files.map((f) => f.localName) };
   }
+
+  /** A repaired engine gets a new chance at once. */
+  const installBasalt = () => installBasaltRuntime().then(forgetBasaltFailures);
+
+  /** `model`, or the llama.cpp one that replaces it when Basalt can't serve (basalt.ts). */
+  async function serving(model: CatalogModel, values: LocalSettings): Promise<{ model: CatalogModel; notice?: string }> {
+    if (!isBasalt(model)) return { model };
+    const card = await gpu();
+    const variant = card ? (await engineVariant(card, values.backend)).variant : null;
+    const fits = (m: CatalogModel) => {
+      try {
+        return !!card && !!variant && !!compose(m, "", card, variant, values, "", lastStreamingApp());
+      } catch {
+        return false;
+      }
+    };
+    return servingModel(model, { card, exe: basaltExe(), models: MODELS, ramGb: Math.round(totalmem() / 1024 ** 3), fits, usable: (m) => !!variant && modelInstalled(m) && !!findServerExe(variant, m.runtimeTag) });
+  }
+
+  /** A Basalt pack still chosen on a PC that can't run it (any more): it neither serves nor stays in the way. */
+  const outOfReach = async (model: CatalogModel | null | undefined) => isBasalt(model) && !basaltEligible(await gpu());
 
   /** The engine for this card, and Vulkan with ROCm: it takes over when ROCm can't serve. */
   async function installEngines(card: GpuInfo): Promise<RuntimeVariant> {
@@ -205,6 +236,10 @@ export default function contribute(server: PluginServerContext) {
     }
     if (selected?.engine === "strata") {
       await installStrataRuntime();
+      return await runtimeVariant(card);
+    }
+    if (isBasalt(selected) && basaltEligible(card)) {
+      await installBasalt();
       return await runtimeVariant(card);
     }
     const wanted = await runtimeVariant(card);
@@ -349,6 +384,21 @@ export default function contribute(server: PluginServerContext) {
   /** Settings a plan was made with and that are saved nowhere: its reload after a crash needs them. */
   const testOverrides = new WeakMap<engine.EnginePlan, Partial<LocalSettings>>();
 
+  /** The plan of `model` with these settings. Throws when their VRAM budget can't hold it. */
+  function compose(model: CatalogModel, exe: string, card: GpuInfo, variant: RuntimeVariant, values: LocalSettings, revision: string, streamingApp: string | null): engine.EnginePlan {
+    const next = engine.makePlan(model, exe, variant, values, revision, card, streamingApp);
+    if (next.budgetMiB !== null) {
+      const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
+      if (next.budgetMiB < min) {
+        throw new Error(
+          `${model.label} ne tient pas dans ${values.vramBudgetGb} Go : il faut au moins ${Math.ceil(min / 1024)} Go` +
+            (engine.visionOnGpu(next) ? " (ou désactive la vision)." : "."),
+        );
+      }
+    }
+    return next;
+  }
+
   /**
    * `overrides` lets the test API try other settings without touching the saved ones.
    * `modelId` is the model an agent asked for, when it is not the one saved in the settings.
@@ -359,9 +409,10 @@ export default function contribute(server: PluginServerContext) {
     // A script that still sends the old switch.
     if (overrides.streamer !== undefined && overrides.streamerMode === undefined) values.streamerMode = null;
     const revision = Object.keys(overrides).length > 0 ? `${saved.revision}+test` : saved.revision;
-    const model = findModel(values.modelId);
-    if (!model) throw new Error("Aucun modèle choisi");
-    if (!modelInstalled(model)) throw new Error(`${model.label} n'est pas téléchargé`);
+    const chosen = findModel(values.modelId);
+    if (!chosen) throw new Error("Aucun modèle choisi");
+    if (!modelInstalled(chosen) && !(await outOfReach(chosen))) throw new Error(`${chosen.label} n'est pas téléchargé`);
+    const { model, notice: replaced } = await serving(chosen, values);
     const ramGb = Math.round(totalmem() / 1024 ** 3);
     if (model.minRamGb && ramGb < model.minRamGb) {
       throw new Error(`${model.label} demande au moins 32 Go de RAM (${ramGb} Go détectés sur ce PC).`);
@@ -383,18 +434,13 @@ export default function contribute(server: PluginServerContext) {
             : "Le moteur llama.cpp n'est pas installé",
       );
     }
-    const next = { ...engine.makePlan(model, exe, variant, values, revision, card, await detectStreamingApp()), notice };
+    const next: engine.EnginePlan = {
+      ...compose(model, exe, card, variant, values, revision, await detectStreamingApp()),
+      notice: replaced ?? notice,
+      ...(replaced ? { standsIn: true as const } : {}),
+    };
     if (Object.keys(overrides).length > 0) testOverrides.set(next, overrides);
     await engine.keepFallback(next);
-    if (next.budgetMiB !== null) {
-      const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
-      if (next.budgetMiB < min) {
-        throw new Error(
-          `${model.label} ne tient pas dans ${values.vramBudgetGb} Go : il faut au moins ${Math.ceil(min / 1024)} Go` +
-            (engine.visionOnGpu(next) ? " (ou désactive la vision)." : "."),
-        );
-      }
-    }
     return next;
   }
 
@@ -629,9 +675,16 @@ export default function contribute(server: PluginServerContext) {
       return next;
     } catch (error) {
       assertActive();
-      const other = await replan();
+      // Basalt may have been refused because the card changed: look at it again.
+      if (isBasalt(next.model)) gpuCache = null;
+      const other = await replan().catch((why: Error) => {
+        // Basalt failed and nothing here can replace it: say what to download.
+        if (isBasalt(next.model)) engine.engineStatus().error = why.message;
+        throw why;
+      });
       assertActive();
-      if (stops !== before || loads !== mine || other.variant === next.variant) throw error;
+      if (stops !== before || loads !== mine || (other.variant === next.variant && other.model.id === next.model.id)) throw error;
+      if (isBasalt(next.model) && engine.engineStatus().state === "stopped") throw error;
       await engine.start(other);
       return other;
     }
@@ -650,9 +703,10 @@ export default function contribute(server: PluginServerContext) {
     const name = requested?.trim();
     const id = !name || name === LOCAL_MODEL_ID ? (await readSettings()).values.modelId : name;
     if (!id) throw new Error("Aucun modèle choisi");
-    const target = findModel(id);
-    if (!target) throw new Error(`Modèle inconnu : ${id}`);
-    if (!modelInstalled(target)) throw new Error(`${target.label} n'est pas téléchargé`);
+    const asked = findModel(id);
+    if (!asked) throw new Error(`Modèle inconnu : ${id}`);
+    if (!modelInstalled(asked) && !(await outOfReach(asked))) throw new Error(`${asked.label} n'est pas téléchargé`);
+    const target = (await serving(asked, (await readSettings()).values)).model;
     if (engine.isReady() && engine.currentPlan()?.model.id === target.id) return target.id;
 
     // Stopped since this call arrived, while it waited for its turn.
@@ -660,7 +714,7 @@ export default function contribute(server: PluginServerContext) {
     if (target.engine === "strata" && strataBlocked) throw new Error(strataBlocked);
 
     // Validate before engine.start replaces the current model. Keep the target across backend retries.
-    const replan = () => plan({}, target.id);
+    const replan = () => plan({}, asked.id);
     let next = await replan();
     while (!idle() && !gone()) {
       while (!idle() && !gone()) await new Promise((resolve) => setTimeout(resolve, 100));
@@ -671,7 +725,7 @@ export default function contribute(server: PluginServerContext) {
     if (gone()) return target.id;
     const served = await startOrFallBack(next, replan, since);
     await syncAgentConfig(served);
-    return target.id;
+    return served.model.id;
   }
 
   /** The "IA locale" entry of Paseo's agents.providers (also written by install.ps1). */
@@ -771,6 +825,7 @@ export default function contribute(server: PluginServerContext) {
       const variant = await installEngines(card);
       const isOrt = selected?.engine === "ortaria";
       const isStrata = selected?.engine === "strata";
+      if (isBasalt(selected) && basaltEligible(card)) return { installed: !!basaltExe(), download: basaltRuntimeDownload() };
       return {
         installed: !!findServerExe(variant, selected?.runtimeTag, selected?.engine ?? "llama"),
         download: isOrt ? ortariaRuntimeDownload() : isStrata ? strataRuntimeDownload() : runtimeDownload(),
@@ -976,15 +1031,17 @@ export default function contribute(server: PluginServerContext) {
     onListening() {
       orphanCleanup = engine.killOrphan();
     },
-    listModels() {
+    async listModels() {
       const live = engine.isReady() ? engine.currentPlan() : null;
-      return MODELS.filter(modelInstalled).map((model) => ({
+      const installed = MODELS.filter(modelInstalled);
+      const hideBasalt = installed.some(isBasalt) && !basaltEligible(await gpu());
+      return installed.filter((model) => !hideBasalt || !isBasalt(model)).map((model) => ({
         id: model.id,
         label: model.label,
         contextWindow: live?.model.id === model.id
           ? contextFor(live, null)
           : model.denseOffloadCtx ?? model.moeCtx ?? 32768,
-        vision: !!model.mmproj,
+        vision: !!model.mmproj || isBasalt(model),
         reasoningEfforts: model.reasoningEfforts ?? null,
       }));
     },
@@ -1159,7 +1216,8 @@ export default function contribute(server: PluginServerContext) {
       const neededMiB = Math.ceil((gpuMain + (m.mmproj?.size ?? 0) + (m.lora?.size ?? 0)) / (1024 * 1024)) + 2048;
       return card.vramTotalMiB >= neededMiB;
     };
-    const visibleModels = MODELS.filter((m) => {
+    const visibleModels = rankBasalt(MODELS).filter((m) => {
+      if (isBasalt(m) && !basaltEligible(card) && values.modelId !== m.id && !modelInstalled(m)) return false;
       if (m.appleOnly && card?.vendor !== "apple" && values.modelId !== m.id && !modelInstalled(m)) return false;
       // Ortaria Turbo is shown only on eligible Windows x64 NVIDIA >= 24 GB VRAM / >= 32 GB RAM PCs
       // (or if already selected/installed), so unsupported hardware never downloads 45.7 GB needlessly.
@@ -1168,10 +1226,10 @@ export default function contribute(server: PluginServerContext) {
       return true;
     });
     const fitsRecommended = (m: CatalogModel) => vramGb >= m.recommendedVramGb && ramOk(m) && appleUnifiedFits(m);
-    const recommendedModel = visibleModels.find(fitsRecommended);
-    const installedDrafts = new Set(MODELS.filter((m) => m.dflash && existsSync(engine.modelPath(m.dflash.localName))));
+    const recommendedModel = visibleModels.find((m) => mayRecommend(m) && fitsRecommended(m));
+    const installedDrafts = new Set(MODELS.filter((m) => isBasalt(m) || m.dflash && existsSync(engine.modelPath(m.dflash.localName))));
     const dflash = (m: CatalogModel) => installedDrafts.has(m) &&
-      (values.speculative === "dflash" || (values.speculative === "auto" && !!m.dflash?.defaultOn));
+      (values.speculative === "dflash" || (values.speculative === "auto" && (isBasalt(m) || !!m.dflash?.defaultOn)));
     // VRAM maths: a projector on the CPU costs none.
     const vision = (m: CatalogModel) =>
       values.vision &&
@@ -1180,7 +1238,9 @@ export default function contribute(server: PluginServerContext) {
       !engine.autoVisionOnCpu(m, card?.vendor, variant, card?.vramTotalMiB ?? null) &&
       !!m.mmproj;
 
-    const selected = findModel(values.modelId);
+    const chosen = findModel(values.modelId);
+    const replaced = isBasalt(chosen) && !basaltEligible(card);
+    const selected = replaced ? await serving(chosen!, values).then((s) => s.model, () => undefined) : chosen;
     const budgetOptions: Status["budgetOptions"] = [];
     if (selected && card) {
       const min = Math.ceil(engine.minBudgetMiB(selected, vision(selected), dflash(selected)) / 1024);
@@ -1213,14 +1273,15 @@ export default function contribute(server: PluginServerContext) {
     const activeEngine = selectedEngine;
 
     return {
+      ...(replaced ? { standInId: selected?.id ?? null } : {}),
       gpu: card,
       runtime: {
         // Vulkan serving while ROCm is still to install: offer ROCm.
         installed: runtimeInstalled,
         // Installed: reflects the selected model's required engine cleanly.
         label: runtimeLabel(activeVariant, activeTag, activeEngine, !!selected && activeEngine === "llama" && selectedEngineName !== engine.engineName(selected, false)),
-        sizeMb: activeEngine === "ortaria" ? ORTARIA_RUNTIME.sizeMb : activeEngine === "strata" ? STRATA_RUNTIME.sizeMb : RUNTIME.downloadMb(wanted),
-        download: activeEngine === "ortaria" ? ortariaRuntimeDownload() : activeEngine === "strata" ? strataRuntimeDownload() : runtimeDownload(),
+        sizeMb: activeEngine === "basalt" ? BASALT_RUNTIME.sizeMb : activeEngine === "ortaria" ? ORTARIA_RUNTIME.sizeMb : activeEngine === "strata" ? STRATA_RUNTIME.sizeMb : RUNTIME.downloadMb(wanted),
+        download: activeEngine === "basalt" ? basaltRuntimeDownload() : activeEngine === "ortaria" ? ortariaRuntimeDownload() : activeEngine === "strata" ? strataRuntimeDownload() : runtimeDownload(),
         rocm: activeEngine !== "llama" ? null : ((family) => (family === null ? null : ROCM.isDefault(family) ? ("default" as const) : ("option" as const)))(card ? ROCM.familyFor(card) : null),
       },
       omp: { installed: !!ompInfo.command, version: ompInfo.version },
@@ -1253,11 +1314,12 @@ export default function contribute(server: PluginServerContext) {
           engineName: plannedEngine(m),
           ownEngine: (m.engine ?? "llama") !== "llama",
           installed,
+          deleteOnly: isBasalt(m) && !basaltEligible(card),
           download: (() => {
             const modelJob = jobProgress(`model:${m.id}`);
             if (modelJob?.state === "running") return modelJob;
-            if (m.engine === "ortaria") {
-              const rtJob = ortariaRuntimeDownload();
+            if (m.engine === "ortaria" || isBasalt(m)) {
+              const rtJob = isBasalt(m) ? basaltRuntimeDownload() : ortariaRuntimeDownload();
               if (rtJob && (rtJob.state === "running" || rtJob.state === "error")) return rtJob;
             }
             if (m.engine === "strata") {
@@ -1269,10 +1331,11 @@ export default function contribute(server: PluginServerContext) {
           reasoningCaps: m.engine === "ortaria" ? null : (m.reasoningEfforts ?? []).map((effort) => ({ effort, tokens: reasoningCap(effort, m.reasoningEfforts) })),
           features: {
             mtp: engine.mtpWorks(m, card),
-            dflash: !!m.dflash,
-            dflashLabel: m.dflash?.specType === "draft-dflash2" ? "DFlash-2" : "DFlash",
-            vision: !!m.mmproj,
+            dflash: !!m.dflash || isBasalt(m),
+            dflashLabel: isBasalt(m) || m.dflash?.specType === "draft-dflash2" ? "DFlash-2" : "DFlash",
+            vision: !!m.mmproj || isBasalt(m),
             forceVisionOnCpu: !!m.forceVisionOnCpu,
+            visionInRam: isBasalt(m),
           },
           dflashActive: dflash(m),
           dflashInstalled: installedDrafts.has(m),
@@ -1326,7 +1389,8 @@ export default function contribute(server: PluginServerContext) {
     const model = findModel(modelId);
     if (!model) return { ok: false, message: "Modèle inconnu" };
     const { values } = await readSettings();
-    const chosen = findModel(values.modelId);
+    const saved = findModel(values.modelId);
+    const chosen = (await outOfReach(saved)) ? null : saved;
     // A LoRA-only entry only deletes its own LoRA file, so only block if that exact entry is active.
     // A base entry deletes `main`, so block if any active entry uses that same `main`.
     const conflicts = (other: CatalogModel | null | undefined) =>
@@ -1357,6 +1421,7 @@ export default function contribute(server: PluginServerContext) {
     cancelMtpPatch(`mtp:${modelId}`);
     if (findModel(modelId)?.engine === "ortaria") cancelJob("runtime-ortaria");
     if (findModel(modelId)?.engine === "strata") cancelJob(STRATA_JOB_KEY);
+    if (isBasalt(findModel(modelId))) cancelBasaltInstall();
     return { ok: true };
   });
 

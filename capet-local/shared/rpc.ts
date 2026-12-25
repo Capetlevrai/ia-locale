@@ -57,10 +57,11 @@ export interface ModelStatus {
   /** Served by an engine of its own (ds4-server), which llama.cpp's options don't reach. */
   ownEngine: boolean;
   installed: boolean;
+  deleteOnly?: boolean; // On the disk, but this card can no longer run it.
   download: Progress | null;
   /** Most tokens of thinking per effort level when the limit is on, null when this model's engine has no limit. */
   reasoningCaps: { effort: string; tokens: number }[] | null;
-  features: { mtp: boolean; dflash: boolean; dflashLabel?: "DFlash" | "DFlash-2"; vision: boolean; forceVisionOnCpu?: boolean };
+  features: { mtp: boolean; dflash: boolean; dflashLabel?: "DFlash" | "DFlash-2"; vision: boolean; forceVisionOnCpu?: boolean; visionInRam?: boolean };
   /** Smallest VRAM budget (MiB) that holds this model with the current vision/DFlash choice and a 16K context. */
   minBudgetMiB: number;
   /**
@@ -125,6 +126,7 @@ export interface Status {
   models: ModelStatus[];
   /** Model the next start loads: `engine.modelId` keeps the last loaded one. */
   selectedModelId: string | null;
+  standInId?: string | null; // Set when the saved choice can't run on this card: what serves instead.
   mcp: McpStatus[];
   engine: EngineStatus;
   streamer: StreamerStatus;

@@ -415,7 +415,7 @@ if ($drive.FreeSpace -lt 38GB) { Warn "Moins de 38 Go libres sur ce disque : un 
 $target = Join-Path $DataDir "plugin\$PluginId"
 New-Item -ItemType Directory -Force $target | Out-Null
 # Paseo provides zod and its SDK to plugins: node_modules and test tools are not needed.
-robocopy $source $target /MIR /XD node_modules tools /NFL /NDL /NJH /NJS /NP | Out-Null
+robocopy $source $target /MIR /XD node_modules tools tests /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { Fail "Copie du plugin impossible (robocopy $LASTEXITCODE)." }
 Ok "Plugin copié dans $target"
 # The uninstaller stays on the PC, next to the data pointer (this folder always exists).

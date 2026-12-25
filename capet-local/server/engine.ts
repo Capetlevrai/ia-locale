@@ -7,6 +7,7 @@ import { basename, dirname, join } from "node:path";
 import type { EngineStatus, GpuInfo, GpuVendor } from "../shared/rpc";
 import { streamerModeOf, type LocalSettings } from "../shared/settings";
 import { streamerWanted } from "../shared/streamer";
+import * as basaltEngine from "./basalt";
 import { isRocm, type CatalogModel, type RuntimeVariant } from "./catalog";
 import { detectGpu, detectStreamingApp, portOwners, processGpuMemory, rocmCard, virtualMemory, vulkanCard } from "./hardware";
 import { ENGINE_PORT, IS_WINDOWS, paths } from "./paths";
@@ -49,6 +50,8 @@ export interface EnginePlan {
   amdLinux: boolean;
   /** Shown with the engine status: why this is not the engine that was asked for. */
   notice?: string;
+  /** llama.cpp in place of Basalt: `notice` says why, and must outlive the other ones of the load. */
+  standsIn?: true;
 }
 
 const LOG_LINES = 40;
@@ -73,7 +76,7 @@ let generation = 0;
 const ENGINE_KEY = randomBytes(24).toString("hex");
 
 export function engineKey(): string {
-  return ENGINE_KEY;
+  return basaltEngine.isBasalt(current?.model) ? basaltEngine.BASALT_KEY : ENGINE_KEY;
 }
 
 class Superseded extends Error {}
@@ -88,6 +91,7 @@ const dying = new WeakMap<ChildProcess, Promise<void>>();
  * for good. Never waits more than 20 s.
  */
 function terminate(proc: ChildProcess): Promise<void> {
+  if (basaltEngine.isBasaltProcess(proc)) return basaltEngine.stopBasalt(proc);
   if (proc.exitCode !== null) return Promise.resolve();
   let pending = dying.get(proc);
   if (!pending) {
@@ -207,6 +211,7 @@ export function makePlan(
   card: Pick<GpuInfo, "vendor" | "name" | "vramTotalMiB"> & Partial<Pick<GpuInfo, "computeCap">>,
   streamingApp: string | null,
 ): EnginePlan {
+  if (basaltEngine.isBasalt(model)) return basaltEngine.basaltPlan(model, exe, variant, settings, revision, streamingApp);
   const { vendor: gpuVendor, vramTotalMiB } = card;
   const mode = streamerModeOf(settings);
   const streamerActive = streamerWanted(mode, streamingApp);
@@ -341,6 +346,7 @@ function denseOffload(model: CatalogModel, budgetMiB: number, vision: boolean, d
 export function estimateCtx(model: CatalogModel, budgetMiB: number, vision: boolean, dflash: boolean): number {
   if (isOrtaria(model)) return model.ortaria?.ctx ?? 131072;
   if (model.strata) return model.strata.ctx;
+  if (basaltEngine.isBasalt(model)) return basaltEngine.basaltEstimateCtx(model, budgetMiB);
   if (denseOffload(model, budgetMiB, vision, dflash)) return denseOffloadCtxOf(model);
   return moeOffload(model, budgetMiB, vision, dflash) ? moeCtxOf(model) : gpuOnlyCtx(model, budgetMiB, vision, dflash);
 }
@@ -348,6 +354,7 @@ export function estimateCtx(model: CatalogModel, budgetMiB: number, vision: bool
 /** Smallest budget that holds the model with the minimum context. */
 export function minBudgetMiB(model: CatalogModel, vision: boolean, dflash: boolean): number {
   if (isOrtaria(model) || isStrata(model)) return 14 * 1024;
+  if (basaltEngine.isBasalt(model)) return basaltEngine.basaltMinBudgetMiB(model);
   if (model.denseOffload) return Math.max(10 * 1024, (model.minVramGb - 2) * 1024);
   if (model.moe) {
     const projector = vision && model.mmproj ? Math.ceil(model.mmproj.size / MIB) : 0;
@@ -516,6 +523,7 @@ function glimmer4090(plan: EnginePlan, gpu: GpuInfo | null, freeMiB: number | nu
 export function engineName(model: Pick<CatalogModel, "engine">, glimmer: boolean): string {
   if (isOrtaria(model) || glimmer) return "Ortaria";
   if (isStrata(model)) return "Strata";
+  if (basaltEngine.isBasalt(model)) return "Basalt";
   return "llama.cpp";
 }
 
@@ -640,6 +648,7 @@ function pushLog(text: string): void {
 function processOf(model: Pick<CatalogModel, "engine">): { name: string; log: string; health: string } {
   if (isOrtaria(model)) return { name: "ds4-server", log: "ds4-server.log", health: "/v1/models" };
   if (isStrata(model)) return { name: "Strata", log: "strata.log", health: "/health" };
+  if (basaltEngine.isBasalt(model)) return { name: "Basalt", log: "basalt.log", health: "/health" };
   return { name: "llama-server", log: "llama-server.log", health: "/health" };
 }
 
@@ -885,6 +894,7 @@ async function launch(
   glimmer: GlimmerLaunch | null = null,
   fastPrefill = false,
   strata: StrataMemory | null = null,
+  basalt: basaltEngine.BasaltLaunch | null = null,
 ): Promise<"ok" | "memory" | "error"> {
   const ortaria = isOrtaria(plan.model);
   const processInfo = processOf(plan.model);
@@ -898,8 +908,8 @@ async function launch(
     status.error = `Strata n'a pas pu être préparé : ${error instanceof Error ? error.message : String(error)}`;
     return "error";
   }
-  const args = strata ? strataArgs : ortaria ? buildOrtariaArgs(plan, ortariaExpertsOverride) : [...buildArgs(plan, marginMiB, offload, glimmer), ...pin.args];
-  let spawnEnv = strata ? strataEnv(ENGINE_KEY, strata.ramKeepGib) : ortaria ? buildOrtariaEnv(plan, pin.env, fastPrefill) : glimmer ? {
+  const args = basalt ? basalt.args : strata ? strataArgs : ortaria ? buildOrtariaArgs(plan, ortariaExpertsOverride) : [...buildArgs(plan, marginMiB, offload, glimmer), ...pin.args];
+  let spawnEnv = basalt ? basalt.env : strata ? strataEnv(ENGINE_KEY, strata.ramKeepGib) : ortaria ? buildOrtariaEnv(plan, pin.env, fastPrefill) : glimmer ? {
     ...pin.env, LLAMA_P11_L1: "1", LLAMA_P11_L2: "2", LLAMA_P11_L3: "0",
     LLAMA_P11_L5: "1", LLAMA_P11_FAST_TOPP: "1", LLAMA_P12_R: "0",
   } : pin.env;
@@ -917,7 +927,7 @@ async function launch(
       args.push("--no-warmup");
     }
   }
-  if (!ortaria && !strata && !plan.cudaGraphs && plan.variant.startsWith("cuda-")) {
+  if (!ortaria && !strata && !basalt && !plan.cudaGraphs && plan.variant.startsWith("cuda-")) {
     spawnEnv = { ...(spawnEnv ?? process.env), GGML_CUDA_DISABLE_GRAPHS: "1" };
   }
   const logName = processInfo.log;
@@ -931,13 +941,17 @@ async function launch(
   let spawnError: Error | null = null;
   const notStarted = (error: unknown) => new Error(`${processInfo.name} n'a pas pu démarrer : ${error instanceof Error ? error.message : String(error)}`);
   try {
-    proc = spawnProcess(exe, ortaria || strata ? args : [...args, "--api-key", ENGINE_KEY], {
+    proc = spawnProcess(exe, ortaria || strata || basalt ? args : [...args, "--api-key", ENGINE_KEY], {
       cwd: strata ? strataAppDir(exe) : dirname(exe),
       stdio: "pipe",
       windowsHide: true,
       env: spawnEnv,
     });
   } catch (error) {
+    if (basalt) {
+      log.end();
+      throw error; // loadBasalt() tells a program Windows refuses from one that fails.
+    }
     status.state = "error";
     status.error = notStarted(error).message;
     log.end(`${status.error}\n`);
@@ -952,6 +966,7 @@ async function launch(
     if (child === proc) child = null;
   });
   child = proc;
+  basalt?.started(proc);
   if (lowPriority && proc.pid) {
     try {
       setPriority(proc.pid, osConstants.priority.PRIORITY_BELOW_NORMAL);
@@ -960,7 +975,7 @@ async function launch(
     }
   }
   try {
-    writeFileSync(paths.state, JSON.stringify({ enginePid: proc.pid }));
+    writeFileSync(paths.state, JSON.stringify({ enginePid: proc.pid, ...(basalt ? { basaltTree: [proc.pid] } : {}) }));
   } catch (error) {
     // Without its number on disk, nothing would stop this process after a restart of Paseo.
     if (!superseded()) {
@@ -979,6 +994,7 @@ async function launch(
       const text = chunk.toString("utf8");
       // CUDA, Vulkan (vk::Result), then Metal wording.
       if (MEMORY_ERROR.test(text)) memoryFailure = true;
+      if (basalt) basalt.output = (basalt.output + text).slice(-65_536);
       pushLog(text);
     });
   }
@@ -1001,6 +1017,10 @@ async function launch(
     if (status.state === "ready" && memoryFailure && calibrationKey) saveCalibration(calibrationKey, 0);
     // Cut short for another load: that one owns the status now, this is not an error.
     if (superseded()) return;
+    if (basalt) {
+      lastBasaltExit = code;
+      if (status.state === "ready") basaltEngine.noteBasaltFailure(plan.model.id, basaltEngine.basaltFailure(basalt.output, code));
+    }
     if (status.state !== "stopped") {
       const lost = strata && status.state === "ready";
       status.state = "error";
@@ -1022,9 +1042,10 @@ async function launch(
     };
     // Strata: the process on the card is the launcher's child, there for sure once it answers.
     if (!strata) await lowerPriority();
-    await waitHealthy(proc, 15 * 60_000, plan.model, () => spawnError);
+    const basaltCtx = basalt ? await basalt.ready(proc, 15 * 60_000) : null;
+    if (!basalt) await waitHealthy(proc, 15 * 60_000, plan.model, () => spawnError);
     if (strata) await lowerPriority();
-    status.ctx = (await readContext(ortaria, !!strata)) ?? plan.ctx ?? plan.model.strata?.ctx ?? (ortaria ? (plan.model.ortaria?.ctx ?? 32768) : null);
+    status.ctx = basaltCtx ?? (await readContext(ortaria, !!strata)) ?? plan.ctx ?? plan.model.strata?.ctx ?? (ortaria ? (plan.model.ortaria?.ctx ?? 32768) : null);
     const freeAfter = (await detectGpu())?.vramFreeMiB ?? null;
     status.vramUsedMiB = freeBefore !== null && freeAfter !== null ? freeBefore - freeAfter : null;
     if ((plan.variant === "vulkan" || isRocm(plan.variant)) && proc.pid) {
@@ -1111,6 +1132,9 @@ async function stopDeadStrata(): Promise<void> {
   strataLost?.(plan);
 }
 
+/** Exit code of the last Basalt launcher that ended by itself. */
+let lastBasaltExit: number | null = null;
+
 /** What makes two plans the same engine launch: only what changes how it runs, not the settings revision. */
 function planKey(plan: EnginePlan): string {
   const { model, exe, variant, speculative, vision, visionOnCpu, ctx, budgetMiB, temperature } = plan;
@@ -1159,12 +1183,16 @@ export function start(plan: EnginePlan): Promise<void> {
   if (starting && startingPlan && planKey(startingPlan) === planKey(plan)) return starting;
   const previous = starting;
   const mine = ++generation;
+  const stopsBefore = stops;
   startingPlan = plan;
   // Cut the load in progress short: its process exits and it sees it was superseded.
   if (previous && child) void terminate(child);
   const run = (previous ?? Promise.resolve())
     .catch(() => {})
-    .then(() => load(plan, mine))
+    .then(() => load(plan, mine, () => stops !== stopsBefore))
+    .then(() => {
+      if (plan.standsIn && plan.notice && status.notice !== plan.notice) status.notice = [plan.notice, status.notice].filter(Boolean).join(" ");
+    })
     // Cleared before the callers resume: they read isReady() right after.
     .finally(() => {
       if (starting === run) {
@@ -1176,14 +1204,18 @@ export function start(plan: EnginePlan): Promise<void> {
   return run;
 }
 
-function load(plan: EnginePlan, mine: number): Promise<void> {
+function load(plan: EnginePlan, mine: number, stopped: () => boolean): Promise<void> {
   const superseded = () => mine !== generation;
   return (async () => {
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     const strataBefore = !!current && isStrata(current.model);
-    await stop();
+    await stop(false, true);
     // Without its job object, the engine of a launcher that died would keep the card and the RAM.
     if (strataBefore) await stopStrataOrphans();
+    await basaltEngine.settleBasalt().catch((error: Error) => {
+      Object.assign(status, { state: "error", error: error.message });
+      throw error;
+    });
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     requestedKey = askedKey = planKey(plan);
     current = plan;
@@ -1221,6 +1253,16 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
       status.state = "error";
       status.error = "Mode streamer : moins de 20 Gio de VRAM disponibles ou mesure impossible. Chargement annulé pour protéger OBS.";
       throw new Error(status.error);
+    }
+    if (basaltEngine.isBasalt(plan.model)) {
+      lastBasaltExit = null;
+      await basaltEngine.loadBasalt({
+        plan, gpu: gpuInfo, freeMiB: freeBefore, streamingApp: streaming ? (plan.streamingApp ?? basaltEngine.STREAMER_MODE) : null, port: ENGINE_PORT, modelFile: modelPath(plan.model.main.localName), status, superseded, stopped,
+        exitCode: () => lastBasaltExit,
+        launch: (basalt) => launch(plan, 0, freeBefore, false, { args: [] }, "", superseded, undefined, streaming, null, false, null, basalt),
+      });
+      if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
+      return;
     }
     // What the engine may put in VRAM: the budget, or nearly all free VRAM in auto mode.
     // In streamer mode, reserve 2.5 GiB extra headroom so NVENC and browser sources never stutter.
@@ -1376,7 +1418,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
           adjustMiB += leftover - CALIBRATE_KEEP_MIB;
           saveCalibration(key, adjustMiB);
           status.state = "starting";
-          await stop();
+          await stop(false, true);
           if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
           status.state = "starting";
           await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -1441,7 +1483,15 @@ export function cancelPendingStart(): void {
   startingPlan = null;
 }
 
-export async function stop(keepError = false): Promise<void> {
+/** Stops asked for from outside a load. Only Basalt's loads look at it. */
+let stops = 0;
+
+export async function stop(keepError = false, fromLoad = keepError): Promise<void> {
+  if (!fromLoad) {
+    stops++;
+    // Asked again after this, the same Basalt plan is a new load, not the one being stopped.
+    if (basaltEngine.isBasalt(startingPlan?.model)) startingPlan = null;
+  }
   const proc = child;
   child = null;
   status.engineName = null;
@@ -1484,6 +1534,7 @@ export function isOwnEngine(exe: string): boolean {
  * llama-server instances on the machine.
  */
 export async function killOrphan(): Promise<void> {
+  await basaltEngine.killBasaltOrphan();
   if (!existsSync(paths.state)) return;
   let pid: number | undefined;
   try {

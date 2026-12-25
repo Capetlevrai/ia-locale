@@ -120,7 +120,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
   const streamerMode = streamerModeOf(values);
 
   const lastTurn = stats.data ? latestTurn(stats.data.agents) : null;
-  const selected = s.models.find((m) => m.id === values.modelId) ?? null;
+  const selected = s.models.find((m) => m.id === (s.standInId === undefined ? values.modelId : s.standInId)) ?? null;
   const draftLabel = selected?.features.dflashLabel ?? "DFlash";
   const dflashActive = !!selected?.dflashActive;
   // An agent can ask for another downloaded model than the one chosen here.
@@ -216,7 +216,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
           Le modèle choisi ici répond à tous tes agents IA locale. Son nom s'affiche dans le sélecteur de modèle de
           chaque agent, sous la zone de texte : pour en changer, c'est ici ou dans le panneau en bas à gauche.
         </Text>
-        {s.models.map((m) => {
+        {s.models.filter((m) => !m.deleteOnly).map((m) => {
           const running = m.download?.state === "running";
           const active = values.modelId === m.id;
           const tierLabel = m.ramTooLow ? "Demande au moins 32 Go de RAM" : TIER_HINT[m.tier];
@@ -283,7 +283,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
         {(() => {
           // Downloaded models that are neither the chosen one nor on the card.
           const removable = s.models.filter(
-            (m) => m.installed && m.freesBytes > 0 && m.id !== values.modelId && !(s.engine.state !== "stopped" && s.engine.modelId === m.id),
+            (m) => m.installed && m.freesBytes > 0 && (m.deleteOnly || m.id !== values.modelId) && !(s.engine.state !== "stopped" && s.engine.modelId === m.id),
           );
           if (removable.length === 0 && s.diskFreeBytes === null) return null;
           return (
@@ -365,7 +365,9 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
             <SettingsSwitch
               label="Comprendre les images"
               hint={
-                values.visionOnCpu || selected.features.forceVisionOnCpu
+                selected.features.visionInRam
+                  ? "La vision attend en mémoire vive et ne prend de la VRAM que pour lire une image."
+                  : values.visionOnCpu || selected.features.forceVisionOnCpu
                   ? "Sur le processeur : aucune VRAM en plus."
                   : "Le projecteur de vision utilise de la VRAM supplémentaire."
               }
@@ -373,7 +375,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
               onValueChange={(vision) => save({ vision })}
             />
           )}
-          {selected.features.vision && values.vision && (
+          {selected.features.vision && values.vision && !selected.features.visionInRam && (
             <SettingsSwitch
               label="Vision sur le processeur"
               hint={

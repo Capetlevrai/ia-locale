@@ -331,7 +331,7 @@ export function GpuPanel({ theme, openScreen, openPopover }: PluginSidebarItemPr
   if (!s) return null;
 
   const modelId = settings.status === "ready" ? settings.values.modelId : null;
-  const selected = s.models.find((m) => m.id === modelId) ?? null;
+  const selected = s.models.find((m) => m.id === (s.standInId === undefined ? modelId : s.standInId)) ?? null;
   const ready = !!s.gpu && s.runtime.installed && s.omp.installed && !!selected?.installed;
   const state = s.engine.state;
   const running = state === "ready" || state === "starting";
@@ -555,7 +555,7 @@ function ModelPicker({ theme, close, openScreen }: PluginPopoverProps) {
     <ScrollView style={{ flexGrow: 0, minWidth: 300, maxHeight: Math.max(240, Math.round(height * 0.7)) }} contentContainerStyle={{ padding: 6, gap: 2 }}>
       <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 10, paddingVertical: 6 }}>Modèle IA locale</Text>
       {s.models
-        .filter((m) => m.installed || m.tier !== "too_big")
+        .filter((m) => !m.deleteOnly && (m.installed || m.tier !== "too_big"))
         .map((m) => {
           const active = m.id === values.modelId;
           const dl = m.download;

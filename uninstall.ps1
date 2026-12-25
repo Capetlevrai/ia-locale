@@ -86,9 +86,9 @@ if (Test-Path -LiteralPath $settings) { Remove-Item -Recurse -Force -LiteralPath
 if ($paseo) { Native { & $paseo reload } | Out-Null }
 
 # 3. An engine of ours still running (Paseo closed while a model was loaded). Strata: its launcher
-#    (python.exe) and its engine. Only programs started from our runtime folder, never another Python.
+#    (python.exe) and its engine; Basalt: both and their Python. Only programs started from our runtime folder, never another Python.
 $runtime = Join-Path $dataDir "runtime"
-$engines = "llama-server.exe", "ds4-server.exe", "python.exe", "strata-nemochonk.exe"
+$engines = "llama-server.exe", "ds4-server.exe", "python.exe", "strata-nemochonk.exe", "basalt.exe"
 Get-CimInstance Win32_Process -Filter (($engines | ForEach-Object { "Name='$_'" }) -join " OR ") -ErrorAction SilentlyContinue |
   Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$($runtime.TrimEnd('\'))\", [StringComparison]::OrdinalIgnoreCase) } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

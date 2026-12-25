@@ -11,7 +11,7 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 $payloadDir = Join-Path $stage "payload"
 New-Item -ItemType Directory -Force $payloadDir | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "install.ps1"), (Join-Path $PSScriptRoot "uninstall.ps1"), (Join-Path $PSScriptRoot "Installer.cmd"), (Join-Path $PSScriptRoot "Desinstaller.cmd"), (Join-Path $PSScriptRoot "LISEZMOI.txt"), (Join-Path $PSScriptRoot "setup\install-helper.mjs") $payloadDir
-robocopy (Join-Path $PSScriptRoot "capet-local") (Join-Path $payloadDir "capet-local") /E /XD node_modules tools /XF package-lock.json /NFL /NDL /NJH /NJS /NP | Out-Null
+robocopy (Join-Path $PSScriptRoot "capet-local") (Join-Path $payloadDir "capet-local") /E /XD node_modules tools tests /XF package-lock.json /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
 $payload = Join-Path $stage "payload.zip"
 Compress-Archive -Path (Join-Path $payloadDir "*") -DestinationPath $payload
@@ -36,7 +36,7 @@ $unixDir = Join-Path $stage "unix"
 New-Item -ItemType Directory -Force (Join-Path $unixDir "setup") | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "install.sh"), (Join-Path $PSScriptRoot "LISEZMOI.txt") $unixDir
 Copy-Item (Join-Path $PSScriptRoot "setup\install-helper.mjs") (Join-Path $unixDir "setup")
-robocopy (Join-Path $PSScriptRoot "capet-local") (Join-Path $unixDir "capet-local") /E /XD node_modules tools /XF package-lock.json /NFL /NDL /NJH /NJS /NP | Out-Null
+robocopy (Join-Path $PSScriptRoot "capet-local") (Join-Path $unixDir "capet-local") /E /XD node_modules tools tests /XF package-lock.json /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
 foreach ($script in (Join-Path $unixDir "install.sh"), (Join-Path $unixDir "setup\install-helper.mjs"), (Join-Path $unixDir "capet-local\standalone\ia-locale")) {
   if ([IO.File]::ReadAllText($script).Contains("`r")) { throw "$script a des fins de ligne Windows (CRLF) : bash ne le lirait pas" }
