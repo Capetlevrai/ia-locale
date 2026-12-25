@@ -575,7 +575,7 @@ export default function contribute(server: PluginServerContext) {
       return;
     }
     if (again) {
-      strataBlocked = `${engine.engineStatus().error} Il s'est arrêté deux fois de suite : ferme quelques applications, puis relance le modèle avec « Appliquer ».`;
+      strataBlocked = `${engine.engineStatus().error}. Il s'est arrêté deux fois de suite : ferme quelques applications, puis relance le modèle avec « Appliquer ».`;
       engine.engineStatus().error = strataBlocked;
       return;
     }

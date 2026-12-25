@@ -341,7 +341,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
       upstreamRes.pipe(res);
     },
   );
-  upstream.on("error", (error) => engineLost(error.message));
+  upstream.on("error", (error) => engineLost(res.headersSent ? "Le moteur s'est arrêté pendant la réponse." : error.message));
   // The agent was interrupted: stop the engine's generation too. On the response, not the
   // request: a request's "close" fires once its body is read, long before this point.
   res.on("close", () => {
