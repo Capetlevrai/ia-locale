@@ -15,7 +15,8 @@
     "shared/"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test --parallel=5 tests"
   },
   "devDependencies": {
     "@getpaseo/client": "^0.11.4",

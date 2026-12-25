@@ -1,10 +1,12 @@
 # Moteurs d'inférence suivis
 
-Le plugin tourne sur **llama.cpp**, et sur lui seul. Cette page suit huit autres moteurs
+Le plugin tourne sur **llama.cpp**. Cette page suit huit autres moteurs
 (Strata, PolyStrata, Basalt, Maya, RustingStrata, TensorFold, **Ortaria** et **NInfer-all**) pour savoir si l'un d'eux mérite un jour d'être proposé en
-option. **Aucun n'est installé, téléchargé ni lancé par le plugin ou par l'installateur.**
+option. Deux le sont, chacun pour ses propres modèles et jamais choisis d'office : **Ortaria**
+(Mistral 5, NVIDIA 24 Go) et **Basalt** (Muse Glimmer 1.5, RTX 50). **Les autres ne sont ni
+installés, ni téléchargés, ni lancés par le plugin ou par l'installateur.**
 
-Dernière mise à jour : 2026-12-21.
+Dernière mise à jour : 2026-12-25 (Basalt).
 
 Pour la fiche technique détaillée et reproductible dédiée à **Mistral 5 (`NemoChonk-Nano-95B-A7B`)** comparant **Ortaria**, **NInfer-all**, **Strata** et **llama.cpp** sur notre PC de référence (RTX 4090 24 Go, Ryzen 7 9800X3D, 32 Go RAM, Windows 11), voir [`docs/MOTEURS-MISTRAL5.md`](docs/MOTEURS-MISTRAL5.md). Ces projets sortent une version presque chaque jour : un
 chiffre de plus d'une semaine est probablement dépassé.
@@ -24,7 +26,7 @@ Le modèle de référence est Qwen4 35B-A3B, celui que le plugin conseille par d
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | b12977 | Oui | Oui | NVIDIA, AMD, Intel Arc, Mac | Oui | **Moteur du plugin** |
 | [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | v0.2.20-poly.10 (2026-12-04) | Oui, depuis cette version | Oui, vérifié ici | NVIDIA RTX 20 à 50 ; AMD compilé mais jamais lancé sur une carte ; Mac en bêta ; pas d'Intel Arc | Oui, RTX 4090 | Candidat « turbo » NVIDIA 16 Go, à revoir dans une ou deux versions |
 | [Strata](https://github.com/Niko1221/Strata) | v0.2.26 (2026-12-04) | Oui, depuis cette version | Annoncé pour les GGUF Unsloth (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS) ; conversion et Engram à vérifier | NVIDIA depuis les GTX 10, AMD RX 6000 à 9000, Intel Arc sous Linux, Mac | Non | **Prochain à mesurer** : le seul qui couvre presque le même matériel que llama.cpp |
-| [Basalt](https://github.com/jesdga95/basalt) | v0.10.0 (2026-12-19) | Oui (Qwen4, Muse Glimmer 1.5 et Mistral 5 Nano) | Non : pack `.basalt` dédié (`55,15 Gio` MXFP4+MXFP8 avec vision pour Mistral 5) | NVIDIA Blackwell uniquement (RTX 50 `sm_120`, DGX/RTX Spark `sm_121`) | Non (RTX 4090 incompatible) | **Référence absolue sur Blackwell** (5090 : `268–447 tok/s` sur Mistral 5, 5060 Ti : `79–143 tok/s`) ; hors plugin car Blackwell-only |
+| [Basalt](https://github.com/jesdga95/basalt) | v0.11.0 | Oui (Qwen4, Muse Glimmer 1.5 et Mistral 5 Nano) | Non : pack `.basalt` dédié (`55,15 Gio` MXFP4+MXFP8 avec vision pour Mistral 5) | NVIDIA Blackwell uniquement (RTX 50 `sm_120`, DGX/RTX Spark `sm_121`) | Premiers chargements sur RTX 5080 Laptop | **En option sur RTX 50**, pour Muse Glimmer 1.5 (voir plus bas). Doc du projet, Mistral 5 : `268–447 tok/s` sur 5090, `79–143 tok/s` sur 5060 Ti |
 | [Maya](https://github.com/mw00/project-maya) | v1.1.94 (2026-12-04) | Non | Sans objet | Sans objet | Non | À surveiller seulement |
 | [Ortaria (`ds4-server`)](https://github.com/OrtariaCore/NemoChonk-3090) | Portage natif Windows CUDA `sm_89` (2026-12-21) | Non (spécialisé Mistral 5 / MoE) | Non : GGUF `Q3K-GPTQ` dédié (`45,68 Go`) + `hotlist.txt` | NVIDIA CUDA (Linux natif ; portage Windows compilé ici) | Oui, RTX 4090 (Mistral 5) | **Vainqueur absolu sur Mistral 5 (32 Go RAM)** : `105,8–134,5 tok/s`, 0 lecture SSD, pas de vision Mistral 5 |
 | [NInfer-all](https://github.com/iamwavecut/ninfer-all) | `2026-12-21.5` (Windows CUDA 13.4) | Oui (doc : `589,6 tok/s` médiane / `672,7` pic sur 4090) | Non : conteneur `.ninfer` v4 tout-en-un (`56,91 Go` MXFP4 pour Mistral 5) | NVIDIA Pascal → Blackwell (Windows + Linux, binaires officiels) | Oui, RTX 4090 (Mistral 5) | **Meilleur moteur complet (MXFP4 6/6 + Vision Pixtral overlay + LoRA)**, mais bridé à `17–25 tok/s` sur 32 Go RAM (requiert 64 Go+ RAM pour atteindre 100+ tok/s sur Mistral 5) |
@@ -192,22 +194,86 @@ des prompts, et s'il lui faut un Python à côté.
 
 ## Basalt
 
-Doc du projet, rien n'est mesuré ici.
+### Dans le plugin
 
-- **Une seule famille de cartes** : NVIDIA Blackwell (RTX 50, DGX Spark), sous Linux et
-  Windows, CUDA 13. Rien pour les RTX 20 à 40, AMD, Intel ou Mac : il ne peut donc pas devenir
-  le moteur du plugin.
-- **Qwen4** : la page du modèle existe sur la branche principale (modifiée le 2026-12-04)
-  mais pas dans la version 0.6.2. Aujourd'hui il faut compiler le moteur.
-- **Ne lit pas nos GGUF** : un fichier `.basalt` de 42,3 Gio, converti depuis le modèle
-  d'origine d'après la page du modèle (experts en NVFP4, vision et brouillonneur MTP inclus).
-- **Vitesses annoncées** sur RTX 5090 à 400 W, contexte 262K : 474 tok/s en conversation avec
-  MTP, 500 avec DFlash 2, 310 sans brouillonneur ; lecture d'un prompt de 16K à 16 390 tok/s.
-- **16 Go** : sur une RTX 5060 Ti seule, 13,7 Gio sur la carte et 6,0 Gio d'experts en RAM.
-  Pas de vitesse pour ce profil sur la page du modèle.
+Basalt v0.11.0 est proposé **en option** pour Muse Glimmer 1.5 30B. llama.cpp reste le moteur
+par défaut : ces modèles n'apparaissent que sur une carte compatible, en fin de liste, et ne
+sont jamais recommandés d'office. Un seul réglage du code en ferait le choix automatique
+(`BASALT_AUTOMATIC`, dans `capet-local/server/basalt-catalog.ts`).
 
-À essayer sur un portable RTX 5080 16 Go, pour savoir ce qu'un moteur écrit pour une seule
-architecture gagne vraiment.
+- **PC compatibles** : Windows x64, NVIDIA RTX 50 ou RTX PRO Blackwell (architecture CUDA
+  12.0 exactement), pilote 580 ou plus récent. Le DGX/RTX Spark (12.1) n'est pas proposé.
+  **Linux : non essayé, désactivé.**
+- **Installation** : 571 Mo téléchargés (Basalt, cuBLAS 13 de NVIDIA, uv, Python 3.14.11 et
+  dix paquets), 939 Mo sur le disque une fois finie. Mesuré ici : 40 secondes, environ 2 Go
+  libres nécessaires pendant l'opération. Tout tient dans le dossier du moteur : ni
+  administrateur, ni Python ou CUDA à installer, rien dans le registre ni dans le PATH. Les
+  archives sont vérifiées par SHA-256, les paquets par le fichier de verrouillage de Basalt.
+- **Modèles** : paquets STQ de `florian862-art`, un seul fichier avec la vision et le décodeur
+  spéculatif DFlash-2.
+
+| Carte | Paquet | Fichier | État |
+| --- | --- | ---: | --- |
+| 24 et 32 Go | STQ 3,50 bits | 16,4 Go | Non essayé par nous |
+| 16 Go | STQ 3,00 bits | 14,9 Go | Se charge, mesures en cours |
+| 16 Go, plus de marge | STQ 2,50 bits | 13,3 Go | Se charge, mesures en cours |
+| 12 Go | STQ 2,00 bits | 11,7 Go | Non essayé par nous |
+
+Pour 24 et 32 Go, le paquet NVFP4 de Meta (17,98 Gio) a été écarté. Doc du projet : le STQ
+3,50 bits reste plus proche du modèle d'origine (divergence KL 0,0353 contre 0,0491) et prend
+moins de place sur la carte (11,93 Gio de poids de texte contre 14,59).
+
+### Mémoire
+
+La conversation est gardée en 8 bits et la vision attend en RAM. Au lancement, le plugin part
+de la VRAM réellement libre et essaie au plus quatre réglages, du meilleur au plus léger. Il
+garde DFlash-2 en priorité et ne le coupe qu'en dernier.
+
+Chargements constatés sur un RTX 5080 Laptop 16 Go qui affiche aussi l'écran (15,3 Gio libres,
+conversation courte) :
+
+| Paquet | DFlash-2 | Contexte | VRAM laissée libre | Résultat |
+| --- | --- | ---: | ---: | --- |
+| 3,00 bits | oui | 64K | 300 Mio | **se charge, premier essai du plugin** |
+| 3,00 bits | oui | 32K | 512 Mio | se charge |
+| 3,00 bits | oui | 64K et 128K | 1 024 Mio | refusé |
+| 3,00 bits | non | 128K | 1 024 Mio | se charge |
+| 2,50 bits | oui | 64K et 128K | 1 024 Mio | se charge |
+
+Avec OBS ou Streamlabs ouvert, le plugin laisse 2 560 Mio libres. Sur 16 Go, cela coupe
+DFlash-2 et ramène le contexte à 32K, ou fait passer à llama.cpp. Ce réglage est prudent, pas
+optimisé.
+
+**À mesurer** avec le protocole de cette page : vitesses d'écriture et de lecture face à
+llama.cpp, contexte rempli, OBS en enregistrement, cartes de 12, 24 et 32 Go.
+
+### Si Basalt ne peut pas servir
+
+Le plugin attend que Basalt soit arrêté et sa mémoire rendue, puis charge Muse Glimmer 1.5
+avec llama.cpp s'il est installé, et l'indique. Sinon il dit quoi installer. Basalt n'est
+réessayé qu'au prochain démarrage de Paseo. Une réponse déjà commencée n'est jamais relancée
+en silence : l'agent reçoit une erreur.
+
+### Processus
+
+`basalt.exe serve` (lanceur) démarre `python.exe` (serveur), qui démarre un second
+`basalt.exe` : **c'est lui qui tient la VRAM**, et c'est le nom à donner à un logiciel qui
+filtre par processus. Arrêter le modèle ferme tout. Journaux : `logs\basalt.log` et
+`logs\basalt\` dans le dossier de données d'IA locale, sans clé ni texte des conversations.
+
+### Différences avec llama.cpp
+
+- Par la passerelle, seules les routes utiles aux agents sont ouvertes (`/v1/chat/completions`,
+  `/v1/completions`, `/v1/responses`, `/v1/messages`). `/props`, `/slots` et les commandes du
+  moteur sont fermées.
+- Quand la limite de réflexion est atteinte, Basalt conclut avec sa propre phrase, pas celle
+  du plugin.
+- Les images ne passent que jointes à la demande, jamais par une adresse ou un chemin de fichier.
+
+### Les autres modèles (doc du projet)
+
+Basalt sait aussi servir Qwen4 et Mistral 5 Nano, dans ses propres fichiers `.basalt` : il ne
+lit pas nos GGUF. Le plugin ne les propose pas.
 
 ## Maya
 
@@ -265,7 +331,7 @@ Liste au 2026-12-04, dans l'ordre.
    et 8 Go.
 2. **PolyStrata sur une vraie carte 16 Go** (portable RTX 5080) : c'est là que son avantage
    est le plus net, et c'est le chiffre qui repose aujourd'hui sur une 4090 bridée.
-3. **Basalt** sur le même portable, quand Qwen4 sera dans une version.
+3. **Basalt** sur le même portable, avec Muse Glimmer 1.5 face à llama.cpp (essais en cours).
 4. **PolyStrata à 12 et 8 Go avec `--ram-experts-mib -1`**, pour voir si la baisse d'écriture
    après un long prompt disparaît.
 5. **Une Radeon** : aucun de ces moteurs n'a de chiffre Qwen4 vérifié sur une carte AMD sous

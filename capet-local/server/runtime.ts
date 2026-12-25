@@ -2,7 +2,9 @@ import { execCommand } from "@getpaseo/plugin/server";
 import { createHash } from "node:crypto";
 import { chmodSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { isRocm, ORTARIA_RUNTIME, ROCM, RUNTIME, type RuntimeVariant } from "./catalog";
+import { isRocm, ORTARIA_RUNTIME, ROCM, RUNTIME, type CatalogModel, type RuntimeVariant } from "./catalog";
+import { basaltExe, isBasaltEntry } from "./basalt-install";
+import { BASALT_RUNTIME } from "./basalt-catalog";
 import { jobProgress, startJob } from "./download";
 import { EXE, IS_MAC, IS_WINDOWS, paths } from "./paths";
 
@@ -22,7 +24,8 @@ function runtimeDir(variant: RuntimeVariant): string {
   return join(paths.runtime, `${source(variant).tag}-${variant}`);
 }
 
-export function runtimeLabel(variant: RuntimeVariant, preferredTag?: string, engineType?: "llama" | "ortaria"): string {
+export function runtimeLabel(variant: RuntimeVariant, preferredTag?: string, engineType?: CatalogModel["engine"]): string {
+  if (engineType === "basalt") return `Basalt ${BASALT_RUNTIME.tag}`;
   if (engineType === "ortaria") return `Ortaria ds4-server (${preferredTag ?? variant.toUpperCase()})`;
   if (preferredTag) return `llama.cpp ${preferredTag} (${variant.toUpperCase()})`;
   if (isRocm(variant)) return `llama.cpp ROCm ${ROCM.tag} (AMD)`;
@@ -40,7 +43,8 @@ function hasOrtariaBundle(dir: string): boolean {
 
 /** Path to llama-server (or ds4-server for Ortaria) for this GPU, or null when not installed.
  *  When `preferredTag` is set (e.g. "ortaria-win-v1" or "pr35028"), looks in `paths.runtime`. */
-export function findServerExe(variant: RuntimeVariant, preferredTag?: string, engineType: "llama" | "ortaria" = "llama"): string | null {
+export function findServerExe(variant: RuntimeVariant, preferredTag?: string, engineType: CatalogModel["engine"] = "llama"): string | null {
+  if (engineType === "basalt") return basaltExe();
   if (engineType === "ortaria") {
     const override = process.env.CAPET_ORTARIA_BIN?.trim();
     if (override && existsSync(override)) return override;
@@ -199,7 +203,7 @@ export async function installRuntime(variant: RuntimeVariant): Promise<void> {
     // An engine of another llama.cpp version is never used again: about 1 GB each. One still
     // running (Windows locks its files) stays until the next engine install.
     for (const entry of readdirSync(paths.runtime)) {
-      if (entry.startsWith(`${RUNTIME.tag}-`) || entry.startsWith(`${ROCM.tag}-`) || entry.startsWith("pr35028-") || entry.startsWith("ortaria-") || entry === "_download_ortaria") continue;
+      if (entry.startsWith(`${RUNTIME.tag}-`) || entry.startsWith(`${ROCM.tag}-`) || entry.startsWith("pr35028-") || entry.startsWith("ortaria-") || entry === "_download_ortaria" || isBasaltEntry(entry)) continue;
       try {
         rmSync(join(paths.runtime, entry), { recursive: true, force: true });
       } catch {

@@ -4,6 +4,7 @@
 import type { GpuInfo } from "../shared/rpc";
 import type { Backend } from "../shared/settings";
 import { existsSync } from "node:fs";
+import { basaltModels } from "./basalt-catalog";
 import { paths } from "./paths";
 
 /** GPU families we run AMD's ROCm engine on (one archive each): discrete RDNA 2, 3 and 4. */
@@ -247,8 +248,10 @@ export interface CatalogModel {
   chatTemplateFile?: string;
   /** Optional custom runtime folder prefix in paths.runtime (e.g. "pr35028" or "ortaria-win-sm89"). */
   runtimeTag?: string;
-  /** Inference engine backend (defaults to "llama" for llama-server; "ortaria" for ds4-server). */
-  engine?: "llama" | "ortaria";
+  /** Inference engine backend (defaults to "llama" for llama-server; "ortaria" for ds4-server; "basalt": basalt.ts). */
+  engine?: "llama" | "ortaria" | "basalt";
+  /** Basalt pack: what it puts on the card, drafter included. Vision and drafter are in `main`. */
+  basalt?: { cardMiB: number };
   /** Ortaria (ds4-server) specific launch tuning for hybrid VRAM/RAM MoE streaming. */
   ortaria?: {
     cacheExperts: number;
@@ -966,6 +969,13 @@ export const MODELS: CatalogModel[] = [
     ompCompat: QWEN_COMPAT,
     reasoningEfforts: ["low", "high", "xhigh"],
   },
+  // --- Basalt, RTX 50 only: hidden on any other card, never recommended (BASALT_AUTOMATIC). ---
+  ...basaltModels({
+    sampling: MUSE_GLIMMER_SAMPLING,
+    ompCompat: MUSE_GLIMMER_COMPAT,
+    reasoningEfforts: ["low", "medium", "high", "xhigh"],
+    adviseHighEffort: true,
+  }),
 ];
 
 const PLAYWRIGHT_LIGHT_TOOLS = [

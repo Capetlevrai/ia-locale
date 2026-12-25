@@ -20,6 +20,9 @@ import { localSettings, LocalSettingsSchema, type Backend, type LocalSettings } 
 import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ORTARIA_RUNTIME, ROCM, RUNTIME, type CatalogModel, type HfFile, type RuntimeVariant } from "./server/catalog";
 import { cancelJob, diskFree, diskSpaceProblem, hfUrl, isRunning, jobProgress, startJob } from "./server/download";
 import { cancelMtpPatch, isMtpPatchRunning, mtpPatchProgress, probeMtpState, startMtpPatchJob } from "./server/mtp-graft";
+import { isBasalt, mayRecommend, rankBasalt, servingModel, forgetBasaltFailures } from "./server/basalt";
+import { BASALT_RUNTIME, basaltEligible } from "./server/basalt-catalog";
+import { basaltExe, basaltRuntimeDownload, cancelBasaltInstall, installBasaltRuntime } from "./server/basalt-install";
 import * as engine from "./server/engine";
 import { callsInFlight, gatewayError, recentCalls, startGateway, stopGateway } from "./server/gateway";
 import * as stats from "./server/stats";
@@ -135,6 +138,9 @@ export default function contribute(server: PluginServerContext) {
         return { ok: false, message: `${model.label} demande Windows x64, une carte NVIDIA 24 Go et au moins 32 Go de RAM.` };
       }
     }
+    if (isBasalt(model) && !basaltEligible(await gpu())) {
+      return { ok: false, message: `${model.label} demande Windows x64, une carte NVIDIA RTX 50 (Blackwell) et un pilote 580 ou plus récent.` };
+    }
     const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : modelFiles(model);
     if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
     dropReplaced(files);
@@ -158,8 +164,23 @@ export default function contribute(server: PluginServerContext) {
         return { ok: true, files: [ORTARIA_RUNTIME.asset, ...files.map((f) => f.localName)] };
       }
     }
+    if (isBasalt(model) && !basaltExe()) {
+      void installBasalt().then(launchModelJob, () => {});
+      return { ok: true, files: [...BASALT_RUNTIME.archives.map((a) => a.name), ...files.map((f) => f.localName)] };
+    }
     launchModelJob();
     return { ok: true, files: files.map((f) => f.localName) };
+  }
+
+  /** A repaired engine gets a new chance at once. */
+  const installBasalt = () => installBasaltRuntime().then(forgetBasaltFailures);
+
+  /** `model`, or the llama.cpp one that replaces it when Basalt can't serve (basalt.ts). */
+  async function serving(model: CatalogModel): Promise<{ model: CatalogModel; notice?: string }> {
+    if (!isBasalt(model)) return { model };
+    const card = await gpu();
+    const variant = card ? await runtimeVariant(card) : null;
+    return servingModel(model, { card, exe: basaltExe(), models: MODELS, usable: (m) => !!variant && modelInstalled(m) && !!findServerExe(variant) });
   }
 
   /** The engine for this card, and Vulkan with ROCm: it takes over when ROCm can't serve. */
@@ -168,6 +189,10 @@ export default function contribute(server: PluginServerContext) {
     const selected = findModel(values.modelId);
     if (selected?.engine === "ortaria") {
       await installOrtariaRuntime();
+      return await runtimeVariant(card);
+    }
+    if (isBasalt(selected) && basaltEligible(card)) {
+      await installBasalt();
       return await runtimeVariant(card);
     }
     const wanted = await runtimeVariant(card);
@@ -303,9 +328,10 @@ export default function contribute(server: PluginServerContext) {
     const saved = await readSettings();
     const values = { ...saved.values, ...overrides, ...(modelId ? { modelId } : {}) };
     const revision = Object.keys(overrides).length > 0 ? `${saved.revision}+test` : saved.revision;
-    const model = findModel(values.modelId);
-    if (!model) throw new Error("Aucun modèle choisi");
-    if (!modelInstalled(model)) throw new Error(`${model.label} n'est pas téléchargé`);
+    const chosen = findModel(values.modelId);
+    if (!chosen) throw new Error("Aucun modèle choisi");
+    if (!modelInstalled(chosen)) throw new Error(`${chosen.label} n'est pas téléchargé`);
+    const { model, notice: replaced } = await serving(chosen);
     const ramGb = Math.round(totalmem() / 1024 ** 3);
     if (model.minRamGb && ramGb < model.minRamGb) {
       throw new Error(`${model.label} demande au moins 32 Go de RAM (${ramGb} Go détectés sur ce PC).`);
@@ -327,7 +353,7 @@ export default function contribute(server: PluginServerContext) {
     const next = {
       ...engine.makePlan(model, exe, variant, { ...values, streamer }, revision, card.vendor, card.vramTotalMiB),
       streamerFiles: values.streamer && values.streamerFiles,
-      notice,
+      notice: replaced ?? notice,
     };
     if (next.budgetMiB !== null) {
       const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
@@ -470,9 +496,13 @@ export default function contribute(server: PluginServerContext) {
       return next;
     } catch (error) {
       assertActive();
-      const other = await replan();
+      const other = await replan().catch((why: Error) => {
+        // Basalt failed and nothing here can replace it: say what to download.
+        if (isBasalt(next.model)) engine.engineStatus().error = why.message;
+        throw why;
+      });
       assertActive();
-      if (other.variant === next.variant) throw error;
+      if (other.variant === next.variant && other.model.id === next.model.id) throw error;
       await engine.start(other);
       return other;
     }
@@ -487,19 +517,20 @@ export default function contribute(server: PluginServerContext) {
     const name = requested?.trim();
     const id = !name || name === LOCAL_MODEL_ID ? (await readSettings()).values.modelId : name;
     if (!id) throw new Error("Aucun modèle choisi");
-    const target = findModel(id);
-    if (!target) throw new Error(`Modèle inconnu : ${id}`);
-    if (!modelInstalled(target)) throw new Error(`${target.label} n'est pas téléchargé`);
+    const asked = findModel(id);
+    if (!asked) throw new Error(`Modèle inconnu : ${id}`);
+    if (!modelInstalled(asked)) throw new Error(`${asked.label} n'est pas téléchargé`);
+    const target = (await serving(asked)).model;
     if (engine.isReady() && engine.currentPlan()?.model.id === target.id) return target.id;
 
     // Validate before engine.start replaces the current model. Keep the target across backend retries.
-    const replan = () => plan({}, target.id);
+    const replan = () => plan({}, asked.id);
     const next = await replan();
     while (!idle() && !gone()) await new Promise((resolve) => setTimeout(resolve, 100));
     if (gone()) return target.id;
     const served = await startOrFallBack(next, replan);
     await syncAgentConfig(served);
-    return target.id;
+    return served.model.id;
   }
 
   /** The "IA locale" entry of Paseo's agents.providers (also written by install.ps1). */
@@ -582,6 +613,7 @@ export default function contribute(server: PluginServerContext) {
       const selected = findModel(values.modelId);
       const variant = await installEngines(card);
       const isOrt = selected?.engine === "ortaria";
+      if (isBasalt(selected)) return { installed: !!basaltExe(), download: basaltRuntimeDownload() };
       return {
         installed: !!findServerExe(variant, selected?.runtimeTag, selected?.engine ?? "llama"),
         download: isOrt ? ortariaRuntimeDownload() : runtimeDownload(),
@@ -638,7 +670,7 @@ export default function contribute(server: PluginServerContext) {
         contextWindow: live?.model.id === model.id
           ? contextFor(live, null)
           : model.denseOffloadCtx ?? model.moeCtx ?? 32768,
-        vision: !!model.mmproj,
+        vision: !!model.mmproj || isBasalt(model),
         reasoningEfforts: model.reasoningEfforts ?? null,
       }));
     },
@@ -782,7 +814,8 @@ export default function contribute(server: PluginServerContext) {
       const neededMiB = Math.ceil((gpuMain + (m.mmproj?.size ?? 0) + (m.lora?.size ?? 0)) / (1024 * 1024)) + 2048;
       return card.vramTotalMiB >= neededMiB;
     };
-    const visibleModels = MODELS.filter((m) => {
+    const visibleModels = rankBasalt(MODELS).filter((m) => {
+      if (isBasalt(m) && !basaltEligible(card) && values.modelId !== m.id && !modelInstalled(m)) return false;
       if (m.appleOnly && card?.vendor !== "apple" && values.modelId !== m.id && !modelInstalled(m)) return false;
       // Ortaria Turbo is shown only on eligible Windows x64 NVIDIA >= 24 GB VRAM / >= 32 GB RAM PCs
       // (or if already selected/installed), so unsupported hardware never downloads 45.7 GB needlessly.
@@ -790,7 +823,7 @@ export default function contribute(server: PluginServerContext) {
       return true;
     });
     const fitsRecommended = (m: CatalogModel) => vramGb >= m.recommendedVramGb && ramOk(m) && appleUnifiedFits(m);
-    const recommendedModel = visibleModels.find(fitsRecommended);
+    const recommendedModel = visibleModels.find((m) => mayRecommend(m) && fitsRecommended(m));
     const installedDrafts = new Set(MODELS.filter((m) => m.dflash && existsSync(engine.modelPath(m.dflash.localName))));
     const dflash = (m: CatalogModel) => installedDrafts.has(m) &&
       (values.speculative === "dflash" || (values.speculative === "auto" && !!m.dflash?.defaultOn));
@@ -835,9 +868,9 @@ export default function contribute(server: PluginServerContext) {
         installed: runtimeInstalled,
         // Installed: reflects the selected model's required engine cleanly.
         label: runtimeLabel(activeVariant, activeTag, activeEngine),
-        sizeMb: activeEngine === "ortaria" ? ORTARIA_RUNTIME.sizeMb : RUNTIME.downloadMb(wanted),
-        download: activeEngine === "ortaria" ? ortariaRuntimeDownload() : runtimeDownload(),
-        rocm: activeEngine === "ortaria" ? null : ((family) => (family === null ? null : ROCM.isDefault(family) ? ("default" as const) : ("option" as const)))(card ? ROCM.familyFor(card) : null),
+        sizeMb: activeEngine === "basalt" ? BASALT_RUNTIME.sizeMb : activeEngine === "ortaria" ? ORTARIA_RUNTIME.sizeMb : RUNTIME.downloadMb(wanted),
+        download: activeEngine === "basalt" ? basaltRuntimeDownload() : activeEngine === "ortaria" ? ortariaRuntimeDownload() : runtimeDownload(),
+        rocm: activeEngine === "ortaria" || activeEngine === "basalt" ? null : ((family) => (family === null ? null : ROCM.isDefault(family) ? ("default" as const) : ("option" as const)))(card ? ROCM.familyFor(card) : null),
       },
       omp: { installed: !!ompInfo.command, version: ompInfo.version },
       node: npx,
@@ -870,8 +903,8 @@ export default function contribute(server: PluginServerContext) {
           download: (() => {
             const modelJob = jobProgress(`model:${m.id}`);
             if (modelJob?.state === "running") return modelJob;
-            if (m.engine === "ortaria") {
-              const rtJob = ortariaRuntimeDownload();
+            if (m.engine === "ortaria" || isBasalt(m)) {
+              const rtJob = isBasalt(m) ? basaltRuntimeDownload() : ortariaRuntimeDownload();
               if (rtJob && (rtJob.state === "running" || rtJob.state === "error")) return rtJob;
             }
             return modelJob;
@@ -880,7 +913,7 @@ export default function contribute(server: PluginServerContext) {
             mtp: m.mtp,
             dflash: !!m.dflash,
             dflashLabel: m.dflash?.specType === "draft-dflash2" ? "DFlash-2" : "DFlash",
-            vision: !!m.mmproj,
+            vision: !!m.mmproj || isBasalt(m),
             forceVisionOnCpu: !!m.forceVisionOnCpu,
           },
           dflashActive: dflash(m),
@@ -962,6 +995,7 @@ export default function contribute(server: PluginServerContext) {
     cancelJob(`dflash:${modelId}`);
     cancelMtpPatch(`mtp:${modelId}`);
     if (findModel(modelId)?.engine === "ortaria") cancelJob("runtime-ortaria");
+    if (isBasalt(findModel(modelId))) cancelBasaltInstall();
     return { ok: true };
   });
 
@@ -1010,11 +1044,11 @@ export default function contribute(server: PluginServerContext) {
     }
     // Loading takes from seconds to minutes: answer now, the UI polls status.
     lastActivity = Date.now();
-    void engine
-      .start(next)
-      .then(() => {
+    // Basalt may hand over to llama.cpp: tell the agents about the model that really serves.
+    void (isBasalt(next.model) ? startOrFallBack(next, () => plan()) : engine.start(next).then(() => next))
+      .then((served) => {
         lastActivity = Date.now();
-        return syncAgentConfig(next);
+        return syncAgentConfig(served);
       })
       .then(() => refreshProvider(paseo))
       .catch(() => {});

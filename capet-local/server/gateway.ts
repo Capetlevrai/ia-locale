@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StringDecoder } from "node:string_decoder";
+import { basaltRoute, pipeBasalt } from "./basalt";
 import { ENGINE_PORT, GATEWAY_PORT } from "./paths";
 import { nudge, shouldNudge, shouldStop, stopResponse, stopText, trailingRepeat } from "./loopguard";
 import { callStarted, callTimings, type CallHandle, type LlamaTimings } from "./stats";
@@ -39,8 +40,8 @@ export interface GatewayHooks {
   efforts(): string[] | null;
   /** Key the engine demands on its own port, so nothing but the gateway can use it. */
   engineKey(): string;
-  /** Active inference backend ("llama" by default, "ortaria" for ds4-server). */
-  engine?: () => "llama" | "ortaria";
+  /** Active inference backend ("llama" by default, "ortaria" for ds4-server, "basalt"). */
+  engine?: () => "llama" | "ortaria" | "basalt";
   /** Local control API under /capet/ for scripted tests (127.0.0.1 only). */
   admin(method: string, path: string, body: unknown): Promise<unknown>;
 }
@@ -252,6 +253,13 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
   };
 
   const isOrtaria = hooks.engine?.() === "ortaria";
+  const isBasalt = hooks.engine?.() === "basalt";
+  if (isBasalt && !basaltRoute(req.method, req.url)) {
+    release();
+    res.writeHead(404, { "content-type": JSON_TYPE });
+    res.end(JSON.stringify({ error: { message: "IA locale : cette adresse n'est pas ouverte aux agents avec le moteur Basalt." } }));
+    return;
+  }
   let payload = body;
   let isCompletion = false;
   if (json) {
@@ -294,6 +302,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
     "content-length": String(payload.length),
   };
   if (!isOrtaria) headers.authorization = `Bearer ${hooks.engineKey()}`;
+  let endBasalt: (() => void) | null = null;
   const upstream = httpRequest(
     { host: "127.0.0.1", port: ENGINE_PORT, method: req.method, path: req.url, headers },
     (upstreamRes) => {
@@ -308,11 +317,17 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
         sniff?.push(chunk);
       });
       upstreamRes.on("end", () => sniff?.end());
+      if (isBasalt) {
+        const onTimings = call && ((t: LlamaTimings) => callTimings(call, t));
+        endBasalt = pipeBasalt(upstreamRes, res, { chatStream: isCompletion && json?.stream === true && !!req.url?.includes("/chat/completions"), port: ENGINE_PORT, key: hooks.engineKey(), onTimings });
+        return;
+      }
       upstreamRes.pipe(res);
     },
   );
   upstream.on("error", (error) => {
     release();
+    if (endBasalt) return endBasalt();
     if (!res.headersSent) res.writeHead(502, { "content-type": JSON_TYPE });
     res.end(JSON.stringify({ error: { message: error.message } }));
   });
