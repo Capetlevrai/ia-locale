@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StringDecoder } from "node:string_decoder";
-import { BASALT_DIED, basaltRoute, pipeBasalt } from "./basalt";
+import { BASALT_DIED, basaltRoute, pipeBasalt, withoutGrammar } from "./basalt";
 import { ENGINE_PORT, GATEWAY_PORT } from "./paths";
 import { nudge, shouldNudge, shouldStop, stopResponse, stopText, trailingRepeat } from "./loopguard";
 import { callStarted, callTimings, type CallHandle, type LlamaTimings } from "./stats";
@@ -277,6 +277,13 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
         const files = json.tools.filter((tool) =>
           ["read", "edit", "write"].includes(tool?.function?.name));
         if (files.length) json.tools = files;
+      }
+      const refused = isBasalt ? withoutGrammar(json) : null;
+      if (refused) {
+        release();
+        res.writeHead(400, { "content-type": JSON_TYPE });
+        res.end(JSON.stringify({ error: { message: refused } }));
+        return;
       }
       rewrite(json, modelId);
       if (!hooks.vision()) dropImages(json);

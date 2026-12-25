@@ -32,6 +32,26 @@ on("une demande d'agent : tout ce qui compte arrive, le compteur bouge, la clé 
   expect(call.body!.top_p).toBe(pack.sampling.topP);
 }, 40_000);
 
+on("sans grammaire d'outils : un outil strict ne la rallume pas, un JSON imposé passe, les deux ensemble sont refusés", async () => {
+  const parameters = { type: "object", properties: { path: { type: "string" } } };
+  const tools = [{ type: "function", function: { name: "read", strict: true, parameters } }];
+  const schema = { type: "object", properties: { ville: { type: "string" } } };
+  await (await ask({ tools })).text();
+  await (await ask({ response_format: { type: "json_schema", json_schema: { name: "fiche", schema } } })).text();
+  await (await ask({ response_format: { type: "json_object" } })).text();
+  await (await ask({ tools, tool_choice: "required" })).text();
+  const both = await ask({ tools, response_format: { type: "json_object" } });
+  expect(both.status).toBe(400);
+  expect(await both.text()).toMatch(/JSON imposé et des outils/);
+  const [plain, imposed, any, forced, ...rest] = log("basalt-request").map((call) => call.body!);
+  expect(rest).toEqual([]);
+  expect(plain.tools).toEqual([{ type: "function", function: { name: "read", parameters } }]);
+  expect(imposed.response_format).toEqual({ type: "json_schema", json_schema: { name: "fiche", schema, strict: true } });
+  expect(any.response_format).toEqual({ type: "json_schema", json_schema: { name: "json", schema: { type: "object" }, strict: true } });
+  expect(forced.tool_choice).toBe("required");
+  expect(log("launcher")[0].args).toContain("--no-grammar");
+}, 40_000);
+
 on("les commandes du moteur restent fermées", async () => {
   await (await ask()).text();
   for (const path of ["/v1/unload", "/v1/cache/clear", "/v1/trace", "/slots", "/props", "/metrics"]) {

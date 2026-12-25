@@ -81,7 +81,7 @@ describe("plan et arguments", () => {
     expect(args()).toEqual([
       "serve", "--model", "D:\\Mes modèles\\pack 3.basalt", "--alias", model.id, "--host", "127.0.0.1", "--port", "8191",
       "--api-key-file", "k.txt", "--gpu", "1", "--kv", "int8", "--max-context", "65536", "--spec", "16", "--vision", "dynamic",
-      "--vram-reserve-mib", "1024", "--health-loading", "503", "--fit-max-tokens", "--image-remote-only", "--totals-file", "none",
+      "--vram-reserve-mib", "1024", "--health-loading", "503", "--fit-max-tokens", "--image-remote-only", "--no-grammar", "--totals-file", "none",
     ]);
   });
 
