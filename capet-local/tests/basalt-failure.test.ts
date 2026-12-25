@@ -1,15 +1,17 @@
 // Basalt that can't load: a clear message, a bounded number of starts, nothing left behind.
-import { engineBench, ENGINE_PORT, log, order } from "./helpers";
+import { engineBench, ENGINE_PORT, HOME, installFakeBasalt, log, order } from "./helpers";
 import { expect } from "bun:test";
+import { rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { join } from "node:path";
 
 const { basalt, engine, light, on, pack, plan, running, tried } = await engineBench();
 
-on("rien ne tient : trois essais, une erreur claire, une panne retenue pour ce paquet seul", async () => {
+on("rien ne tient : quatre essais, une erreur claire, une panne retenue pour ce paquet seul", async () => {
   // The engine's own exit code, without its text (its launcher usually hides it behind 1).
   order({ exit: 78 });
   await expect(engine.start(plan())).rejects.toThrow(/pas assez de mémoire libre/);
-  expect(tried().length).toBe(3);
+  expect(tried().length).toBe(4);
   expect(engine.engineStatus().state).toBe("error");
   expect(basalt.basaltFailed(pack.id)).toMatch(/mémoire libre/);
   expect(basalt.basaltFailed(light.id)).toBeNull();
@@ -21,6 +23,18 @@ on("cuBLAS absent : un seul essai, le moteur entier est écarté", async () => {
   await expect(engine.start(plan())).rejects.toThrow(/cuBLAS/);
   expect(tried().length).toBe(1);
   expect(basalt.basaltFailed(light.id)).toMatch(/cuBLAS/);
+}, 30_000);
+
+on("programme disparu entre le choix et le lancement : une panne dite, pas un plantage", async () => {
+  const next = plan();
+  rmSync(join(HOME, "runtime", "basalt-v0.11.0", "bin", "basalt.exe"));
+  try {
+    await expect(engine.start(next)).rejects.toThrow(/Windows n'a pas pu lancer Basalt/);
+    expect(basalt.basaltFailed(light.id)).toMatch(/pas pu lancer/);
+    expect(engine.engineStatus().state).toBe("error");
+  } finally {
+    await installFakeBasalt();
+  }
 }, 30_000);
 
 on("port pris par un autre programme : message clair, programme intact, Basalt non lancé", async () => {
@@ -38,7 +52,7 @@ on("port pris par un autre programme : message clair, programme intact, Basalt n
 }, 30_000);
 
 on("prêt : ni un autre modèle, ni un moteur sans clé, ni un autre programme", async () => {
-  const proc = { exitCode: null, signalCode: null } as never;
+  const proc = { pid: 1, exitCode: null, signalCode: null } as never;
   const answers = { health: {} as object, code: 200, list: "", open: false };
   const server = createServer((req, res) => {
     const allowed = answers.open || req.headers.authorization === "Bearer k";

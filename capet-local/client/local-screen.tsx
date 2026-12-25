@@ -102,7 +102,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
   const save = (patch: Partial<LocalSettings>) => void settings.save({ ...values, ...patch }, settings.revision);
 
   const lastTurn = stats.data ? latestTurn(stats.data.agents) : null;
-  const selected = s.models.find((m) => m.id === values.modelId) ?? null;
+  const selected = s.models.find((m) => m.id === (s.standInId === undefined ? values.modelId : s.standInId)) ?? null;
   const draftLabel = selected?.features.dflashLabel ?? "DFlash";
   const dflashActive = !!selected?.dflashActive;
   // An agent can ask for another downloaded model than the one chosen here.
@@ -265,7 +265,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
         {(() => {
           // Downloaded models that are neither the chosen one nor on the card.
           const removable = s.models.filter(
-            (m) => m.installed && m.freesBytes > 0 && m.id !== values.modelId && !(s.engine.state !== "stopped" && s.engine.modelId === m.id),
+            (m) => m.installed && m.freesBytes > 0 && (m.deleteOnly || m.id !== values.modelId) && !(s.engine.state !== "stopped" && s.engine.modelId === m.id),
           );
           if (removable.length === 0 && s.diskFreeBytes === null) return null;
           return (
@@ -337,7 +337,9 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
             <SettingsSwitch
               label="Comprendre les images"
               hint={
-                values.visionOnCpu || selected.features.forceVisionOnCpu
+                selected.features.visionInRam
+                  ? "La vision attend en mémoire vive et ne prend de la VRAM que pour lire une image."
+                  : values.visionOnCpu || selected.features.forceVisionOnCpu
                   ? "Sur le processeur : aucune VRAM en plus."
                   : "Le projecteur de vision utilise de la VRAM supplémentaire."
               }
@@ -345,7 +347,7 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
               onValueChange={(vision) => save({ vision })}
             />
           )}
-          {selected.features.vision && values.vision && (
+          {selected.features.vision && values.vision && !selected.features.visionInRam && (
             <SettingsSwitch
               label="Vision sur le processeur"
               hint={

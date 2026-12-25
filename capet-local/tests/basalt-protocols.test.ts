@@ -35,6 +35,10 @@ on("fin normale intacte ; coupure signalée dans la forme de l'API ; erreur ordi
       expect(data).toEqual({ error: { type: "server_error", message: basalt.BASALT_DIED } });
     }
 
+    const torn = await say(path, "tronque");
+    expect(events(torn).at(-1), path).toContain(basalt.BASALT_DIED);
+    expect(torn, path).not.toContain(end);
+
     if (path !== "/v1/completions") {
       const refused = await say(path, "refuse");
       expect(refused, path).toContain("restarts it");

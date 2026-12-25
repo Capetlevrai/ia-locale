@@ -30,10 +30,21 @@ on("charge du premier coup, lit le contexte réel, puis tout l'arbre disparaît"
 on("contexte refusé : descend, coupe DFlash en dernier, et le dit", async () => {
   order({ freeMiB: 1000 });
   await engine.start(plan());
-  expect(tried()).toEqual([[65536, 300, 16], [32768, 512, 16], [65536, 1024, 0]]);
+  expect(tried()).toEqual([[65536, 300, 16], [49152, 300, 16], [32768, 300, 16], [65536, 1024, 0]]);
   expect(engine.engineStatus().notice).toMatch(/DFlash-2 est coupé/);
   expect(engine.engineStatus().speculative).toBe("none");
 }, 40_000);
+
+on("64K refusé pour 11 Mio, comme sur la vraie carte : 48K, DFlash gardé", async () => {
+  // What nvidia-smi said then: by our own sum, neither would fit.
+  pc.gpu = card({ vramUsedMiB: 1143, vramFreeMiB: 14861 });
+  order({ freeMiB: 1946 });
+  await engine.start(plan());
+  expect(tried()).toEqual([[65536, 300, 16], [49152, 300, 16]]);
+  expect(engine.engineStatus().ctx).toBe(49152);
+  expect(engine.engineStatus().speculative).toBe("dflash");
+  expect(engine.engineStatus().notice).toMatch(/contexte de 48K/);
+}, 30_000);
 
 on("OBS ouvert : une réserve de 2,5 Gio, et on le dit", async () => {
   pc.streaming = "OBS";

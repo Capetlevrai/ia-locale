@@ -45,6 +45,10 @@ export const pc = {
   gpu: card() as GpuInfo | null, streaming: null as string | null, gpuReads: 0, onGpuRead: null as (() => void) | null,
   /** Windows refuses to stop anything. */
   refuseKill: false,
+  /** Windows refuses to list processes. */
+  blind: false,
+  /** Lists of processes asked for. */
+  lists: 0,
   /** MiB of the card Windows counts for each process of ours. */
   held: 0,
 };
@@ -63,6 +67,10 @@ mock.module("@getpaseo/plugin/server", () => ({
   ...sdk,
   execCommand: async (...call: Parameters<typeof sdk.execCommand>) => {
     if (pc.refuseKill && call[0] === "taskkill.exe") throw new Error("Accès refusé");
+    if (call[0] === "powershell.exe") {
+      pc.lists++;
+      if (pc.blind) throw new Error("PowerShell bloqué");
+    }
     return sdk.execCommand(...call);
   },
   terminateProcess: async (...call: Parameters<typeof sdk.terminateProcess>) => {
@@ -187,6 +195,12 @@ export async function installFakeBasalt(): Promise<void> {
   }
 }
 
+/** A llama.cpp that looks installed for this card. */
+export async function llamaFor(gpu: GpuInfo): Promise<void> {
+  const { RUNTIME } = await import("../server/catalog");
+  await place("runtime", `${RUNTIME.tag}-${RUNTIME.variantFor(gpu)}`, "llama-server.exe");
+}
+
 /** An empty file with a model's name: enough to count as downloaded. */
 export function fakeModel(name: string, size = 0): void {
   const file = join(HOME, "models", name);
@@ -213,7 +227,7 @@ export async function engineBench() {
   }, 60_000);
 
   beforeEach(async () => {
-    Object.assign(pc, { gpu: card(), streaming: null, onGpuRead: null, refuseKill: false, held: 0 });
+    Object.assign(pc, { gpu: card(), streaming: null, onGpuRead: null, refuseKill: false, blind: false, held: 0 });
     await engine.stop();
     await basalt.settleBasalt();
     basalt.forgetBasaltFailures();
@@ -230,7 +244,7 @@ export async function engineBench() {
     running: () => log().filter((e) => ["launcher", "trampoline", "server", "engine", "llama"].includes(e.role) && alive(e.pid)),
     loaded: () => until(() => log("engine").length > 0),
     /** The plugin has written down every process of the tree. */
-    treeNoted: () => until(() => readFileSync(join(HOME, "state.json"), "utf8").includes("basaltTree")),
+    treeNoted: () => until(() => JSON.parse(readFileSync(join(HOME, "state.json"), "utf8")).basaltTree?.length >= 4),
   };
 }
 
@@ -241,10 +255,11 @@ export async function pluginBench() {
   const gateway = `http://127.0.0.1:${GATEWAY_PORT}`;
   const settings = { values: LocalSettingsSchema.parse({ modelId: bench.pack.id }) };
   let close: () => unknown = () => {};
+  const handlers = new Map<string, (input: unknown, context: unknown) => unknown>();
   beforeAll(async () => {
     const contribute = (await import("../index.server")).default;
     const store = { read: async () => ({ status: "ready", values: settings.values, revision: "1" }), subscribe: () => () => {} };
-    close = contribute({ registerSettings: () => store, handle() {}, before() {}, on() {} } as never) as () => unknown;
+    close = contribute({ registerSettings: () => store, handle: (rpc: { name: string }, run: never) => void handlers.set(rpc.name, run), before() {}, on() {} } as never) as () => unknown;
     await new Promise((resolve) => setTimeout(resolve, 200));
   });
   afterAll(async () => {
@@ -253,6 +268,7 @@ export async function pluginBench() {
   }, 20_000);
   return {
     ...bench, gateway, settings,
+    rpc: async (name: string, input: unknown) => handlers.get(name)!(input, {}) as any,
     status: async () => (await fetch(`${gateway}/capet/status`)).json() as Promise<any>,
     ask: (body: object = {}, path = "/v1/chat/completions") =>
       fetch(gateway + path, {

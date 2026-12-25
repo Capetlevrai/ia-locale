@@ -748,7 +748,7 @@ async function launch(
       // Best-effort only: some sandboxed environments disallow changing priority.
     }
   }
-  writeFileSync(paths.state, JSON.stringify({ enginePid: proc.pid }));
+  writeFileSync(paths.state, JSON.stringify({ enginePid: proc.pid, ...(basalt ? { basaltTree: [proc.pid] } : {}) }));
   let memoryFailure = false;
   for (const stream of [proc.stdout, proc.stderr]) {
     stream?.on("data", (chunk: Buffer) => {
@@ -874,7 +874,10 @@ function load(plan: EnginePlan, mine: number, stopped: () => boolean): Promise<v
   return (async () => {
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     await stop(false, true);
-    await basaltEngine.settleBasalt();
+    await basaltEngine.settleBasalt().catch((error: Error) => {
+      Object.assign(status, { state: "error", error: error.message });
+      throw error;
+    });
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     requestedKey = planKey(plan);
     current = plan;

@@ -29,7 +29,7 @@ export function basaltDir(): string {
   return join(paths.runtime, BASALT_RUNTIME.dirName);
 }
 
-/** Entries of paths.runtime that installRuntime()'s clean-up must leave alone. */
+/** Entries of paths.runtime that installRuntime()'s clean-up must leave alone: a copy somebody made too. */
 export function isBasaltEntry(entry: string): boolean {
   return entry.startsWith("basalt-") || entry === STAGING;
 }
@@ -173,9 +173,9 @@ async function unpack(staging: string): Promise<void> {
   proceed();
   writeFileSync(join(dir, READY), JSON.stringify({ version, python: BASALT_RUNTIME.python }, null, 2));
   rmSync(staging, { recursive: true, force: true });
-  // Earlier Basalt versions. Nothing else in the folder is ours to delete.
+  // Earlier Basalt versions, by their exact names. Nothing else in the folder is ours to delete.
   for (const entry of readdirSync(paths.runtime)) {
-    if (!entry.startsWith("basalt-") || entry === BASALT_RUNTIME.dirName) continue;
+    if (!/^basalt-v\d+\.\d+\.\d+(\.tmp)?$/.test(entry) || entry === BASALT_RUNTIME.dirName) continue;
     try {
       rmSync(join(paths.runtime, entry), { recursive: true, force: true });
     } catch {

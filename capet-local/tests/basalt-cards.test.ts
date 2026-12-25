@@ -1,11 +1,11 @@
 // The models the page lists, card by card, through the whole plugin.
-import { card, fakeModel, HOME, pc, pluginBench, WINDOWS } from "./helpers";
+import { card, fakeModel, HOME, llamaFor, pc, pluginBench, WINDOWS } from "./helpers";
 import { expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { LocalSettingsSchema } from "../shared/settings";
 
-const { gateway, pack, settings, status } = await pluginBench();
+const { ask, gateway, llama, pack, rpc, settings, status } = await pluginBench();
 
 test("cartes non prévues : Basalt n'apparaît nulle part, rien d'autre ne change", async () => {
   const ids = async (gpu: Parameters<typeof card>[0]) => {
@@ -48,3 +48,25 @@ test("paquet déjà là, carte devenue incompatible : plus rien que la suppressi
   expect(stale.offered).toBe(false);
   expect(stale.listed).toMatchObject({ installed: true, deleteOnly: true, freesBytes: 1000 });
 }, 20_000);
+
+test("paquet encore choisi, pilote revenu trop ancien : un autre modèle sert, et il se supprime", async () => {
+  if (!WINDOWS || process.arch !== "x64") return;
+  fakeModel(pack.main.localName, 1000);
+  settings.values = LocalSettingsSchema.parse({ modelId: pack.id });
+  pc.gpu = card({ driverMajor: 579 });
+  await llamaFor(pc.gpu);
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  const before = await status();
+  expect(before.standInId).toBe(llama.id);
+  expect(before.runtime.installed).toBe(true);
+  expect(before.runtime.label).not.toMatch(/Basalt/);
+  expect(await (await ask({ model: "local" })).text()).toContain("[DONE]");
+  expect((await status()).engine).toMatchObject({ state: "ready", modelId: llama.id });
+  expect(await rpc("local.delete-model", { modelId: pack.id })).toMatchObject({ ok: true });
+  // Its file gone, the saved choice still names it: nothing gets stuck.
+  expect((await status()).standInId).toBe(llama.id);
+  expect((await ask({ model: "local" })).status).toBe(200);
+  // Muse gone too: nothing serves, and the page says so instead of showing Basalt.
+  rmSync(join(HOME, "models", llama.main.localName));
+  expect((await status()).standInId).toBeNull();
+}, 40_000);

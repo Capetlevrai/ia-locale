@@ -18,6 +18,8 @@ let basalt: typeof import("../server/basalt");
 let hardware: typeof import("../server/hardware");
 let close: () => unknown = () => {};
 let freeAtStart = 0;
+/** The context it loaded with: the VRAM free that day decides. */
+let ctx = 0;
 
 const free = async () => (await hardware.detectGpu())!.vramFreeMiB;
 const say = (what: string, ...rest: unknown[]) => console.log(`  ${what} :`, ...rest);
@@ -108,12 +110,14 @@ afterAll(async () => {
   await close();
 }, 120_000);
 
-on("chargement 3,00 bits en 64K", async () => {
+on("chargement 3,00 bits : DFlash gardé, 48K au moins", async () => {
   const start = Date.now();
   const state = await admin("POST", "apply", {});
   say("état", state.state, state.modelId, `contexte ${state.ctx}`, `DFlash ${state.speculative}`, `${((Date.now() - start) / 1000).toFixed(1)} s`, state.notice ?? "", state.error ?? "");
   say("VRAM libre", await free(), "Mio");
-  expect(state).toMatchObject({ state: "ready", modelId: PACK, ctx: 65536, speculative: "dflash" });
+  ctx = state.ctx;
+  expect(state).toMatchObject({ state: "ready", modelId: PACK, speculative: "dflash" });
+  expect(ctx).toBeGreaterThanOrEqual(49152);
 }, 300_000);
 
 on("réponse", async () => {
@@ -159,7 +163,7 @@ on("annulation en pleine réponse : le moteur s'arrête d'écrire et reste dispo
   expect((await ask(user("Réponds : prêt"))).done).toBe(true);
 }, 180_000);
 
-on("contexte rempli à 64K : une information cachée au milieu", async () => {
+on("contexte obtenu rempli : une information cachée au milieu", async () => {
   const text = (lines: number) =>
     Array.from({ length: lines }, (_, i) => (i === Math.floor(lines / 2) ? "Le code du coffre est 7431-ZÈBRE." : `Ligne ${i} : le stock du rayon ${(i * 7919) % 997} compte ${(i * 104729) % 9973} pièces.`)).join("\n") +
     "\n\nQuel est le code du coffre ?";
@@ -167,15 +171,16 @@ on("contexte rempli à 64K : une information cachée au milieu", async () => {
     const res = await fetch(`${gateway}/v1/messages/count_tokens`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: PACK, ...user(text(lines)) }) });
     return ((await res.json()) as { input_tokens: number }).input_tokens;
   };
-  // 65536, less what the answer may take.
-  const wanted = 65536 - 2048 - 512;
+  expect(ctx).toBeGreaterThan(0);
+  // Less what the answer may take.
+  const wanted = ctx - 2048 - 512;
   let lines = Math.floor((wanted * 1000) / (await count(1000)));
   while ((await count(lines)) > wanted) lines = Math.floor(lines * 0.99);
   let least = Infinity;
   const watch = setInterval(() => void free().then((mib) => (least = Math.min(least, mib))), 1000);
   const { content, usage, timings, error } = await ask(user(text(lines)));
   clearInterval(watch);
-  say("tokens lus", usage?.prompt_tokens ?? timings?.prompt_n, `à ${timings?.prompt_per_second?.toFixed(0)} tok/s`, `puis ${timings?.predicted_per_second?.toFixed(1)} tok/s ; VRAM libre au plus bas ${least} Mio`);
+  say("contexte", ctx, "; tokens lus", usage?.prompt_tokens ?? timings?.prompt_n, `à ${timings?.prompt_per_second?.toFixed(0)} tok/s`, `puis ${timings?.predicted_per_second?.toFixed(1)} tok/s ; VRAM libre au plus bas ${least} Mio`);
   expect(error).toBeUndefined();
   expect(content).toContain("7431");
 }, 600_000);

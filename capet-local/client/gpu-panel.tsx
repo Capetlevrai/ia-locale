@@ -228,7 +228,7 @@ export function GpuPanel({ theme, openScreen, openPopover }: PluginSidebarItemPr
   if (!s) return null;
 
   const modelId = settings.status === "ready" ? settings.values.modelId : null;
-  const selected = s.models.find((m) => m.id === modelId) ?? null;
+  const selected = s.models.find((m) => m.id === (s.standInId === undefined ? modelId : s.standInId)) ?? null;
   const ready = !!s.gpu && s.runtime.installed && s.omp.installed && !!selected?.installed;
   const state = s.engine.state;
   const running = state === "ready" || state === "starting";

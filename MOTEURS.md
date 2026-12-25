@@ -228,7 +228,7 @@ moins de place sur la carte (11,93 Gio de poids de texte contre 14,59).
 ### Mémoire
 
 La conversation est gardée en 8 bits et la vision attend en RAM. Au lancement, le plugin part
-de la VRAM réellement libre et essaie au plus quatre réglages, du meilleur au plus léger. Il
+de la VRAM réellement libre et essaie au plus cinq réglages, du meilleur au plus léger. Il
 garde DFlash-2 en priorité et ne le coupe qu'en dernier.
 
 Chargements constatés sur un RTX 5080 Laptop 16 Go qui affiche aussi l'écran (15,3 Gio libres,
@@ -236,7 +236,8 @@ conversation courte) :
 
 | Paquet | DFlash-2 | Contexte | Réserve demandée | Résultat |
 | --- | --- | ---: | ---: | --- |
-| 3,00 bits | oui | 64K | 300 Mio | **se charge, premier essai du plugin** |
+| 3,00 bits | oui | 64K | 300 Mio | **premier essai du plugin** ; se charge ou non, à quelques Mio près |
+| 3,00 bits | oui | 48K | 300 Mio | se charge quand 64K est refusé ; 1 059 Mio libres au plus bas |
 | 3,00 bits | oui | 32K | 512 Mio | se charge |
 | 3,00 bits | oui | 64K et 128K | 1 024 Mio | refusé |
 | 3,00 bits | non | 128K | 1 024 Mio | se charge |
@@ -244,6 +245,11 @@ conversation courte) :
 
 La réserve est ce que le plugin demande au moteur de ne pas prendre, pas ce qui reste à la
 fin. Pour la première ligne : 300 Mio demandés, environ 1,5 Gio libres en fin d'essai court.
+
+En 3,00 bits, 64K est à la limite de la carte : chargé une fois, refusé une autre pour 11 Mio
+(1 957 nécessaires, 1 946 disponibles). Le plugin passe alors à 48K, puis à 32K, avant de
+couper DFlash-2 : à 48K avec lui, environ 65 jetons/s en conversation et 148 en code ; à 64K
+sans lui, 41. Un refus du moteur ajoute environ 10 s au chargement.
 
 Avec OBS ou Streamlabs ouvert, le plugin laisse 2 560 Mio libres. Sur 16 Go, cela coupe
 DFlash-2 et ramène le contexte à 32K, ou fait passer à llama.cpp. Ce réglage est prudent, pas
@@ -264,10 +270,15 @@ Basalt n'est réessayé qu'au prochain démarrage de Paseo.
   aucun autre modèle n'est chargé, et le message dit quoi faire. Une mémoire prise par un autre
   programme, un jeu par exemple, ne bloque pas.
 - **Le moteur s'arrête pendant une réponse** : elle n'est jamais relancée en silence, l'agent
-  reçoit une erreur. Le serveur de Basalt relancerait seul un moteur à la demande suivante, sans
-  option pour l'en empêcher (v0.11.0) : le plugin l'arrête avant.
+  reçoit une erreur. Le serveur de Basalt relance seul un moteur à la demande suivante, sans
+  option pour l'en empêcher (v0.11.0). Le plugin vérifie donc le moteur à chaque erreur et
+  toutes les 500 ms, puis arrête tout. Une demande tombée entre deux vérifications peut encore
+  atteindre Basalt : elle finit alors le plus souvent en erreur, et la suivante va à llama.cpp.
 - **La carte ou le pilote ne convient plus** : les paquets déjà téléchargés ne sont plus
-  proposés, on peut seulement les supprimer.
+  proposés, on peut seulement les supprimer. Si l'un d'eux était choisi, le meilleur modèle
+  llama.cpp déjà présent répond à sa place.
+- **Paseo s'est arrêté brutalement** : au démarrage suivant, un Basalt resté ouvert est arrêté
+  avant tout chargement. S'il résiste, aucun modèle n'est chargé et le message le dit.
 
 ### Processus
 
@@ -283,6 +294,7 @@ filtre par processus. Arrêter le modèle ferme tout. Journaux : `logs\basalt.lo
   moteur sont fermées.
 - Quand la limite de réflexion est atteinte, Basalt conclut avec sa propre phrase, pas celle
   du plugin.
+- « Vision sur le processeur » n'existe pas avec Basalt : la vision attend déjà en RAM.
 - Les images ne passent que jointes à la demande, jamais par une adresse ou un chemin de fichier.
 
 ### Les autres modèles (doc du projet)

@@ -117,7 +117,7 @@ const CHAT = {
 /**
  * A streamed answer of about a second, the way each engine writes it. Half-way, on these words:
  * "meurs", the whole server dies; "casse", only the engine does; "coupe", the connection
- * closes; "refuse", an error that has nothing to do with the engine's health.
+ * closes; "tronque", it closes inside the very last event; "refuse", an error that has nothing to do with the engine's health.
  */
 function chat(req: IncomingMessage, res: ServerResponse, body: string, name: string): void {
   note({ role: `${name}-request`, url: req.url, auth: req.headers.authorization ?? null, body: JSON.parse(body || "{}") });
@@ -143,6 +143,7 @@ function chat(req: IncomingMessage, res: ServerResponse, body: string, name: str
     if (generated > 50) {
       if (says("meurs")) process.exit(3);
       if (says("coupe")) return stop("");
+      if (says("tronque")) return stop(wire.end.trimEnd().slice(0, -4));
       if (says("refuse")) return stop(wire.error);
       if (says("casse")) {
         clearInterval(timer);

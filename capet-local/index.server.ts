@@ -179,9 +179,12 @@ export default function contribute(server: PluginServerContext) {
   async function serving(model: CatalogModel): Promise<{ model: CatalogModel; notice?: string }> {
     if (!isBasalt(model)) return { model };
     const card = await gpu();
-    const variant = card ? await runtimeVariant(card) : null;
-    return servingModel(model, { card, exe: basaltExe(), models: MODELS, ramGb: Math.round(totalmem() / 1024 ** 3), usable: (m) => !!variant && modelInstalled(m) && !!findServerExe(variant) });
+    const variant = card ? (await engineVariant(card, (await readSettings()).values.backend)).variant : null;
+    return servingModel(model, { card, exe: basaltExe(), models: MODELS, ramGb: Math.round(totalmem() / 1024 ** 3), usable: (m) => !!variant && modelInstalled(m) && !!findServerExe(variant, m.runtimeTag) });
   }
+
+  /** A Basalt pack still chosen on a PC that can't run it (any more): it neither serves nor stays in the way. */
+  const outOfReach = async (model: CatalogModel | null | undefined) => isBasalt(model) && !basaltEligible(await gpu());
 
   /** The engine for this card, and Vulkan with ROCm: it takes over when ROCm can't serve. */
   async function installEngines(card: GpuInfo): Promise<RuntimeVariant> {
@@ -330,7 +333,7 @@ export default function contribute(server: PluginServerContext) {
     const revision = Object.keys(overrides).length > 0 ? `${saved.revision}+test` : saved.revision;
     const chosen = findModel(values.modelId);
     if (!chosen) throw new Error("Aucun modèle choisi");
-    if (!modelInstalled(chosen)) throw new Error(`${chosen.label} n'est pas téléchargé`);
+    if (!modelInstalled(chosen) && !(await outOfReach(chosen))) throw new Error(`${chosen.label} n'est pas téléchargé`);
     const { model, notice: replaced } = await serving(chosen);
     const ramGb = Math.round(totalmem() / 1024 ** 3);
     if (model.minRamGb && ramGb < model.minRamGb) {
@@ -520,7 +523,7 @@ export default function contribute(server: PluginServerContext) {
     if (!id) throw new Error("Aucun modèle choisi");
     const asked = findModel(id);
     if (!asked) throw new Error(`Modèle inconnu : ${id}`);
-    if (!modelInstalled(asked)) throw new Error(`${asked.label} n'est pas téléchargé`);
+    if (!modelInstalled(asked) && !(await outOfReach(asked))) throw new Error(`${asked.label} n'est pas téléchargé`);
     const target = (await serving(asked)).model;
     if (engine.isReady() && engine.currentPlan()?.model.id === target.id) return target.id;
 
@@ -614,7 +617,7 @@ export default function contribute(server: PluginServerContext) {
       const selected = findModel(values.modelId);
       const variant = await installEngines(card);
       const isOrt = selected?.engine === "ortaria";
-      if (isBasalt(selected)) return { installed: !!basaltExe(), download: basaltRuntimeDownload() };
+      if (isBasalt(selected) && basaltEligible(card)) return { installed: !!basaltExe(), download: basaltRuntimeDownload() };
       return {
         installed: !!findServerExe(variant, selected?.runtimeTag, selected?.engine ?? "llama"),
         download: isOrt ? ortariaRuntimeDownload() : runtimeDownload(),
@@ -838,7 +841,9 @@ export default function contribute(server: PluginServerContext) {
       !engine.autoVisionOnCpu(m, card?.vendor, variant, card?.vramTotalMiB ?? null) &&
       !!m.mmproj;
 
-    const selected = findModel(values.modelId);
+    const chosen = findModel(values.modelId);
+    const replaced = isBasalt(chosen) && !basaltEligible(card);
+    const selected = replaced ? await serving(chosen!).then((s) => s.model, () => undefined) : chosen;
     const budgetOptions: Status["budgetOptions"] = [];
     if (selected && card) {
       const min = Math.ceil(engine.minBudgetMiB(selected, vision(selected), dflash(selected)) / 1024);
@@ -865,6 +870,7 @@ export default function contribute(server: PluginServerContext) {
     const activeEngine = selectedEngine;
 
     return {
+      ...(replaced ? { standInId: selected?.id ?? null } : {}),
       gpu: card,
       runtime: {
         // Vulkan serving while ROCm is still to install: offer ROCm.
@@ -919,6 +925,7 @@ export default function contribute(server: PluginServerContext) {
             dflashLabel: isBasalt(m) || m.dflash?.specType === "draft-dflash2" ? "DFlash-2" : "DFlash",
             vision: !!m.mmproj || isBasalt(m),
             forceVisionOnCpu: !!m.forceVisionOnCpu,
+            visionInRam: isBasalt(m),
           },
           dflashActive: dflash(m),
           dflashInstalled: installedDrafts.has(m),
@@ -969,7 +976,8 @@ export default function contribute(server: PluginServerContext) {
     const model = findModel(modelId);
     if (!model) return { ok: false, message: "Modèle inconnu" };
     const { values } = await readSettings();
-    const chosen = findModel(values.modelId);
+    const saved = findModel(values.modelId);
+    const chosen = (await outOfReach(saved)) ? null : saved;
     // A LoRA-only entry only deletes its own LoRA file, so only block if that exact entry is active.
     // A base entry deletes `main`, so block if any active entry uses that same `main`.
     const conflicts = (other: CatalogModel | null | undefined) =>

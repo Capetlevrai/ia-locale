@@ -11,6 +11,7 @@ declare module "bun:test" {
     toMatchObject(wanted: object): void;
     toBeLessThan(value: number): void;
     toBeGreaterThan(value: number): void;
+    toBeGreaterThanOrEqual(value: number): void;
     rejects: { toThrow(value?: RegExp | string): Promise<void> };
     toThrow(value?: RegExp | string): void;
   }

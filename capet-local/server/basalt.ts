@@ -62,10 +62,16 @@ export function mayRecommend(model: CatalogModel, automatic = BASALT_AUTOMATIC):
 const FIXED_MIB = 1180 + 1217;
 const MAX_CONTEXT = 131072;
 const MIN_CONTEXT = 32768;
-/** Our sum came out up to ~230 MiB too high against the engine's: closer than this, let the engine decide. */
-const DOUBT_MIB = 384;
+/**
+ * Our sum comes out too high against the engine's: closer than this, let the engine decide. By
+ * 770 MiB at worst: with 14861 MiB free by nvidia-smi it refused 64K/300 for only 11 MiB, and
+ * loaded 48K/300. (490 MiB less by nvidia-smi are only ~50 less for the engine.) A tight step
+ * skipped by mistake costs DFlash-2, so those get the wide margin; a roomy one only costs its room.
+ */
+const DOUBT_MIB = { tight: 1024, roomy: 384 };
+const TIGHT_RESERVE_MIB = 512;
 /** Starts for one load, at most: each refusal takes about 10 s. */
-const MAX_TRIES = 4;
+const MAX_TRIES = 5;
 
 /** Context that fits in a VRAM budget: an estimate, the engine decides when it loads. */
 export function basaltEstimateCtx(model: CatalogModel, budgetMiB: number): number {
@@ -108,9 +114,9 @@ export function basaltSteps(
     steps.set(JSON.stringify(mine), mine);
   }
   const all = [...steps.values()];
-  const fitting = free === null ? all : all.filter((step) => stepNeedsMiB(model, step) <= free + DOUBT_MIB);
+  const fitting = free === null ? all : all.filter((step) => stepNeedsMiB(model, step) <= free + (step.reserveMiB <= TIGHT_RESERVE_MIB ? DOUBT_MIB.tight : DOUBT_MIB.roomy));
   if (fitting.length === 0) return [all.reduce((a, b) => (stepNeedsMiB(model, b) < stepNeedsMiB(model, a) ? b : a))];
-  // One too many: drop from the middle, the last step is the likeliest to load.
+  // One too many: drop the one before last, the closest to its neighbour. The last is the likeliest to load.
   return fitting.length > MAX_TRIES ? [...fitting.slice(0, MAX_TRIES - 1), fitting[fitting.length - 1]] : fitting;
 }
 
@@ -229,7 +235,8 @@ interface Health {
 }
 
 function gone(proc: ChildProcess): boolean {
-  return proc.exitCode !== null || proc.signalCode !== null;
+  // Without a number, it never started.
+  return proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null;
 }
 
 /**
@@ -280,7 +287,7 @@ export async function waitBasaltReady(
 
 // --- failures --------------------------------------------------------------
 
-export type BasaltFailure = "context" | "memory" | "cublas" | "python" | "driver" | "timeout" | "crash";
+export type BasaltFailure = "context" | "memory" | "cublas" | "python" | "driver" | "timeout" | "launch" | "crash";
 
 /** The engine's refusal: "--max-context 131072 needs 3121 MiB, 1983 MiB available; lower --max-context". */
 export function contextRefused(output: string): boolean {
@@ -308,6 +315,7 @@ const REASONS: Record<BasaltFailure, string> = {
   cublas: "Basalt n'a pas pu ouvrir cuBLAS, la bibliothèque de calcul NVIDIA installée avec lui.",
   python: "L'environnement Python de Basalt est incomplet.",
   driver: "Basalt refuse le pilote NVIDIA de ce PC : le mettre à jour peut régler le problème.",
+  launch: "Windows n'a pas pu lancer Basalt : son programme manque ou est bloqué (antivirus ?).",
   timeout: "Basalt a mis trop de temps à charger le modèle.",
   crash: "Basalt s'est arrêté de façon inattendue.",
 };
@@ -317,7 +325,7 @@ const failures = new Map<string, string>();
 
 export function noteBasaltFailure(modelId: string, kind: BasaltFailure): string {
   const reason = REASONS[kind];
-  failures.set(kind === "cublas" || kind === "python" || kind === "driver" ? "*" : modelId, reason);
+  failures.set(["cublas", "python", "driver", "launch"].includes(kind) ? "*" : modelId, reason);
   return reason;
 }
 
@@ -343,14 +351,17 @@ export function servingModel(
 ): { model: CatalogModel; notice?: string } {
   if (!isBasalt(model)) return { model };
   const failed = basaltFailed(model.id);
-  const why = !(o.eligible ?? basaltEligible(o.card))
+  const eligible = o.eligible ?? basaltEligible(o.card);
+  const why = !eligible
     ? "Le moteur Basalt demande Windows, une carte NVIDIA RTX 50 (Blackwell) et un pilote 580 ou plus récent."
     : (failed ?? (o.exe ? null : "Le moteur Basalt n'est pas installé."));
   if (!why) return { model };
   const vramGb = o.card ? Math.round(o.card.vramTotalMiB / 1024) : 0;
-  const fitting = STAND_INS.map((id) => o.models.find((m) => m.id === id))
+  // Failed: the same model on the other engine. Never possible on this card: whatever serves here, best first.
+  const others = eligible ? [] : o.models.filter((m) => (m.engine ?? "llama") === "llama" && !m.appleOnly && !STAND_INS.includes(m.id));
+  const fitting = [...STAND_INS.map((id) => o.models.find((m) => m.id === id)), ...others]
     .filter((m): m is CatalogModel => !!m && vramGb >= m.minVramGb && o.ramGb >= (m.minRamGb ?? 0));
-  const again = failed ? " Basalt sera réessayé au prochain démarrage de Paseo." : o.exe ? "" : " Pour l'installer : « Moteur d'IA », dans IA locale.";
+  const again = failed ? " Basalt sera réessayé au prochain démarrage de Paseo." : o.exe || !eligible ? "" : " Pour l'installer : « Moteur d'IA », dans IA locale.";
   const standIn = fitting.find(o.usable);
   if (standIn) return { model: standIn, notice: `${why} « ${standIn.label} » (llama.cpp) sert à la place.${again}` };
   const wanted = fitting[0];
@@ -435,17 +446,25 @@ export async function loadBasalt(l: BasaltLoad): Promise<void> {
       args: basaltArgs(plan, { ...step, modelFile: l.modelFile, keyFile, port: l.port, gpuIndex: l.gpu.index }),
       env: basaltEnv(),
       output: "",
-      started: (proc) => trackBasalt(proc, l.freeMiB, { modelId: plan.model.id, port: l.port, status, output: () => basalt.output }),
+      started: (proc) => {
+        // Without a listener, a program Windows can't start would take the whole plugin down.
+        proc.on("error", () => (refused ||= proc.pid === undefined));
+        trackBasalt(proc, l.freeMiB, { modelId: plan.model.id, port: l.port, status, output: () => basalt.output });
+      },
       ready: async (proc, timeoutMs) => {
         const served = await waitBasaltReady(proc, { port: l.port, key: BASALT_KEY, modelId: plan.model.id, timeoutMs });
         void watchEngine(proc);
         return served;
       },
     };
-    let outcome: "ok" | "memory" | "error";
+    let refused = false;
+    let outcome: "ok" | "memory" | "error" = "error";
     try {
       writeFileSync(keyFile, `${BASALT_KEY}\n`, { mode: 0o600 });
       outcome = await l.launch(basalt);
+    } catch {
+      // Some refusals are thrown at once instead.
+      refused = true;
     } finally {
       // Read once, at start.
       rmSync(keyFile, { force: true });
@@ -460,7 +479,7 @@ export async function loadBasalt(l: BasaltLoad): Promise<void> {
     if (l.superseded()) return;
     halt();
     if (status.error === portMessage(l.port)) return fail(status.error);
-    kind = basaltFailure(basalt.output, l.exitCode(), status.error ?? "");
+    kind = refused ? "launch" : basaltFailure(basalt.output, l.exitCode(), status.error ?? "");
     if (kind !== "context" && kind !== "memory") break;
   }
   const reason = noteBasaltFailure(plan.model.id, kind);
@@ -495,13 +514,21 @@ interface Tracked {
 
 let tracked: Tracked | null = null;
 
+const VRAM_HELD = "Basalt est arrêté, mais Windows n'a pas encore rendu sa mémoire de la carte : aucun autre modèle n'est chargé. Réessaie dans un instant, ou redémarre le PC.";
+
 export function trackBasalt(proc: ChildProcess, baselineMiB: number | null, run: BasaltRun | null = null): void {
   const mine: Tracked = {
     proc, baselineMiB, run, tree: new Set(proc.pid ? [proc.pid] : []), enginePid: null, watch: null, died: false, stopping: null, problem: null,
   };
   tracked = mine;
+  // What the plugin before this one left is settled by now: the trace on the disk becomes ours.
+  looked ??= Promise.resolve();
   // The launcher ended by itself: nothing of its tree may keep the VRAM.
   proc.once("exit", () => void takeDown(mine));
+  // Python is up by then: known while the weights load, its processes can be found without the launcher.
+  setTimeout(() => {
+    if (mine.tree.size < 2 && !mine.stopping) void rememberTree(mine);
+  }, 3000).unref();
 }
 
 export function isBasaltProcess(proc: ChildProcess): boolean {
@@ -603,7 +630,7 @@ async function rememberTree(mine: Tracked): Promise<void> {
   try {
     writeFileSync(paths.state, JSON.stringify({ enginePid: proc.pid, basaltTree: [...mine.tree] }));
   } catch {
-    // killBasaltOrphan still has the launcher's number.
+    // engine.ts wrote the launcher's number.
   }
 }
 
@@ -678,14 +705,18 @@ function takeDown(mine: Tracked): Promise<void> {
       await terminateProcess(proc).catch(() => {});
       if (!(await until(() => gone(proc), 5000))) proc.kill("SIGKILL");
     }
+    for (const pid of ours) mine.tree.add(pid);
     await until(() => ![...ours].some(alive), 2000);
     const left = [...ours].filter(alive);
     if (left.length > 0) {
       mine.problem = `Basalt n'a pas pu être arrêté en entier (processus ${left.join(", ")}) et occupe encore la carte : aucun autre modèle n'est chargé. Termine-le dans le Gestionnaire des tâches ou redémarre le PC, puis réessaie.`;
-    } else if (!(await vramBack(mine.baselineMiB, mine.enginePid === null ? [...ours] : [mine.enginePid]))) {
-      mine.problem = "Basalt est arrêté, mais Windows n'a pas encore rendu sa mémoire de la carte : aucun autre modèle n'est chargé. Réessaie dans un instant, ou redémarre le PC.";
+    } else if (!(await vramBack(mine.baselineMiB, mine.tree))) {
+      mine.problem = VRAM_HELD;
     }
-    if (mine.problem === null) return;
+    if (mine.problem === null) {
+      if (tracked === mine) forgetTree();
+      return;
+    }
     mine.stopping = null;
     if (mine.run) Object.assign(mine.run.status, { state: "error", error: mine.problem });
   })();
@@ -694,6 +725,7 @@ function takeDown(mine: Tracked): Promise<void> {
 
 /** Wait for the last Basalt, if any, to be entirely gone. Another engine must not load before: throws if it isn't. */
 export async function settleBasalt(): Promise<void> {
+  await settleOrphan();
   const mine = tracked;
   if (!mine) return;
   await takeDown(mine);
@@ -706,7 +738,7 @@ export async function settleBasalt(): Promise<void> {
  * free again, or no longer moves. Staying low is no proof against us, a game may have taken it:
  * false only when Windows still counts memory on the card for one of our `pids`.
  */
-async function vramBack(baselineMiB: number | null, pids: number[]): Promise<boolean> {
+async function vramBack(baselineMiB: number | null, pids: Iterable<number>): Promise<boolean> {
   if (baselineMiB === null) return true;
   let last = -1;
   let still = 0;
@@ -717,24 +749,94 @@ async function vramBack(baselineMiB: number | null, pids: number[]): Promise<boo
     last = free;
     await pause(500);
   }
+  return released(pids);
+}
+
+/**
+ * Whether Windows no longer counts memory on the card for these processes, once dead. One that
+ * lives by now is another program with the same number: a second try asks about all of them.
+ */
+async function released(pids: Iterable<number>): Promise<boolean> {
   for (let i = 0; i < 3; i++) {
     if (i > 0) await pause(1000);
-    const used = await Promise.all(pids.map((pid) => processGpuMemory(pid)));
+    const used = await Promise.all([...pids].filter((pid) => !alive(pid)).map((pid) => processGpuMemory(pid)));
     if (!used.some((u) => u && u.dedicatedMiB > 256)) return true;
   }
   return false;
 }
 
-/** Basalt left behind by a plugin that died: only the processes it recorded, and only those of our engine folder. */
-export async function killBasaltOrphan(): Promise<void> {
-  if (!existsSync(basaltDir()) || !existsSync(paths.state)) return;
+/** Basalt's processes as state.json has them, or none: llama-server leaves no `basaltTree` there. */
+function recordedTree(): number[] {
   try {
-    const state = JSON.parse(readFileSync(paths.state, "utf8")) as { enginePid?: number; basaltTree?: number[] };
-    const roots = [state.enginePid, ...(state.basaltTree ?? [])].filter((pid): pid is number => Number.isSafeInteger(pid));
-    if (roots.length > 0) await killTree(roots, basaltDir());
+    const state = JSON.parse(readFileSync(paths.state, "utf8")) as { basaltTree?: unknown };
+    return Array.isArray(state.basaltTree) ? state.basaltTree.filter((pid): pid is number => Number.isSafeInteger(pid) && pid > 0) : [];
   } catch {
-    // Unreadable: nothing recorded.
+    return [];
   }
+}
+
+/** Stopped for good: the next start of Paseo has nothing to look for. */
+function forgetTree(): void {
+  if (recordedTree().length > 0) rmSync(paths.state, { force: true });
+}
+
+/** The first look at what the plugin before this one left. Null until the gateway is ours. */
+let looked: Promise<void> | null = null;
+/** What it left and is not gone yet. */
+let orphans: number[] = [];
+
+/**
+ * Basalt left behind by a plugin that died: only the processes it recorded and those they
+ * started, and only from our engine folder. Never rejects: settleBasalt() holds every load
+ * back until they are gone.
+ */
+export function killBasaltOrphan(): Promise<void> {
+  orphans = recordedTree();
+  looked = clearOrphans().then(() => {});
+  return looked;
+}
+
+/** Why something of it is still in the way, or null. Without a trace of Basalt, returns at once. */
+async function clearOrphans(): Promise<string | null> {
+  if (orphans.length === 0) return null;
+  const ours = await killTree(orphans, basaltDir());
+  let left: number[];
+  if (ours) {
+    left = [...ours].filter(alive);
+  } else {
+    // No list of folders: a name is enough to hold a load back, not to stop anything.
+    const named = await Promise.all(orphans.filter(alive).map(async (pid) => ((await namedLikeBasalt(pid)) ? [pid] : [])));
+    left = named.flat();
+  }
+  orphans = [...new Set([...orphans, ...(ours ?? [])])];
+  if (left.length > 0) {
+    return `Basalt, lancé avant le redémarrage de Paseo, tourne encore (processus ${left.join(", ")}) et occupe la carte : aucun modèle n'est chargé. Termine-le dans le Gestionnaire des tâches ou redémarre le PC, puis réessaie.`;
+  }
+  if (!(await released(orphans))) return VRAM_HELD;
+  orphans = [];
+  forgetTree();
+  return null;
+}
+
+async function namedLikeBasalt(pid: number): Promise<boolean> {
+  try {
+    const { stdout } = await execCommand("tasklist.exe", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { timeout: 10_000 });
+    return /^"(basalt|python)\.exe"/im.test(stdout);
+  } catch {
+    return true;
+  }
+}
+
+/** Every load goes through here, whichever engine it is for and whoever asked. */
+async function settleOrphan(): Promise<void> {
+  if (!looked) {
+    // Not our gateway (yet): that Basalt may be serving another Paseo.
+    if (recordedTree().some(alive)) throw new Error("IA locale vérifie encore si un Basalt précédent tourne, ou un autre Paseo s'en sert. Réessaie dans un instant.");
+    return;
+  }
+  await looked;
+  const problem = await clearOrphans();
+  if (problem !== null) throw new Error(problem);
 }
 
 // --- gateway ---------------------------------------------------------------
@@ -788,6 +890,18 @@ const PROTOCOLS: Record<string, Protocol> = {
   },
 };
 
+/** Whether an event's data came through to its last character. */
+function whole(event: string): boolean {
+  const data = event.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5)).join("\n").trim();
+  if (data === "[DONE]") return true;
+  try {
+    JSON.parse(data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const BASALT_DIED = "IA locale : le moteur s'est arrêté pendant la réponse. Relance ta demande.";
 
 /**
@@ -836,7 +950,7 @@ export function pipeBasalt(upstream: IncomingMessage, res: ServerResponse, path:
     if (event.includes('"timings"')) counted = true;
     const error = protocol.failed.test(event);
     if (error && (await lostEngine())) return fail();
-    if (error || protocol.done.test(event)) done = true;
+    if (error || (protocol.done.test(event) && whole(event))) done = true;
     out.push(Buffer.from(event, "latin1"));
   }
   function fail(): void {
@@ -853,8 +967,8 @@ export function pipeBasalt(upstream: IncomingMessage, res: ServerResponse, path:
       out.push(body);
       return;
     }
-    // Some servers leave out the blank line after the last event.
-    if (!failed && protocol.done.test(held)) await take(held);
+    // Without its blank line, the last event counts only if its data is all there.
+    if (!failed && protocol.done.test(held) && whole(held)) await take(`${held.trimEnd()}\n\n`);
     if (done || failed) return;
     await lostEngine();
     fail();

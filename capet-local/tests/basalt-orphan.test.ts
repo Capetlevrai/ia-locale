@@ -23,14 +23,14 @@ on("plugin disparu : au démarrage suivant, son Basalt est arrêté et lui seul"
   // One the plugin did not record, as a copy started by hand would be.
   const stranger = start(["--serve"]);
   await until(() => log("engine").length === 2);
-  writeFileSync(join(HOME, "state.json"), JSON.stringify({ enginePid: orphan.pid }));
+  writeFileSync(join(HOME, "state.json"), JSON.stringify({ enginePid: orphan.pid, basaltTree: [orphan.pid] }));
   await engine.killOrphan();
   expect(running().map((e) => e.pid)).toEqual([stranger.pid!]);
 
   // A recorded number that Windows has since given to another program: left alone.
   const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
   await until(() => !!other.pid);
-  writeFileSync(join(HOME, "state.json"), JSON.stringify({ enginePid: other.pid }));
+  writeFileSync(join(HOME, "state.json"), JSON.stringify({ enginePid: other.pid, basaltTree: [other.pid] }));
   await engine.killOrphan();
   expect(alive(other.pid!)).toBe(true);
   expect(alive(stranger.pid!)).toBe(true);

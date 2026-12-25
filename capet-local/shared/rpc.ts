@@ -52,7 +52,7 @@ export interface ModelStatus {
   installed: boolean;
   deleteOnly?: boolean; // On the disk, but this card can no longer run it.
   download: Progress | null;
-  features: { mtp: boolean; dflash: boolean; dflashLabel?: "DFlash" | "DFlash-2"; vision: boolean; forceVisionOnCpu?: boolean };
+  features: { mtp: boolean; dflash: boolean; dflashLabel?: "DFlash" | "DFlash-2"; vision: boolean; forceVisionOnCpu?: boolean; visionInRam?: boolean };
   /** Smallest VRAM budget (MiB) that holds this model with the current vision/DFlash choice and a 16K context. */
   minBudgetMiB: number;
   /**
@@ -113,6 +113,7 @@ export interface Status {
   omp: { installed: boolean; version: string | null };
   node: boolean;
   models: ModelStatus[];
+  standInId?: string | null; // Set when the saved choice can't run on this card: what serves instead.
   mcp: McpStatus[];
   engine: EngineStatus;
   /** Budget choices (whole GB) for the selected model, with the context each would give. */

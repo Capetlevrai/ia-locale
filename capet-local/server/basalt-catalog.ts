@@ -47,17 +47,22 @@ const K = 1024;
  * makes answers faster), so it is only dropped at the end. basalt.ts leaves out
  * the steps the VRAM free at that moment can't hold, then tries at most MAX_TRIES.
  *
- * Measured on an RTX 5080 Laptop driving its own screen (15.3 GiB free, v0.11.0, int8, vision
- * dynamic, short conversations). 3.00 bits: 64K/300 (the first one tried there) and 32K/512
- * load, 64K/1024 and 128K/1024 don't; without DFlash, 128K/1024 and 32K/2560 load. 2.50 bits:
- * 128K/1024 and 64K/1024 load. Still to measure: a full context, and OBS really recording.
+ * Measured on an RTX 5080 Laptop driving its own screen (about 15.3 GiB free, v0.11.0, int8,
+ * vision dynamic, short conversations). 3.00 bits: 64K/300 is right at the limit, it loaded
+ * once and was refused another time for 11 MiB (needs 1957, 1946 available); 48K/300 loads
+ * then: ~65 tok/s in conversation and 148 in code, 1059 MiB free at the lowest, against 41 for
+ * 64K without DFlash. 64K/1024 and 128K/1024 don't; without DFlash, 128K/1024 and 32K/2560 load. 2.50 bits:
+ * 128K/1024 and 64K/1024 load. 16K of context are worth ~110 MiB, so below 64K the reserve
+ * stays at 300: 32K/512 would only save 9 MiB on 64K/300. A full 64K was read without DFlash
+ * (2793 MiB free at the lowest). Still to measure: a full context with it, and OBS really recording.
  */
 export const BASALT_STEPS: { alone: BasaltStep[]; streaming: BasaltStep[] } = {
   alone: [
     { ctx: 128 * K, reserveMiB: 1024, dflash: true },
     { ctx: 64 * K, reserveMiB: 1024, dflash: true },
     { ctx: 64 * K, reserveMiB: 300, dflash: true },
-    { ctx: 32 * K, reserveMiB: 512, dflash: true },
+    { ctx: 48 * K, reserveMiB: 300, dflash: true },
+    { ctx: 32 * K, reserveMiB: 300, dflash: true },
     { ctx: 64 * K, reserveMiB: 1024, dflash: false },
   ],
   // OBS, Streamlabs: a larger reserve for the encoder and the browser sources. Safe, not tuned.

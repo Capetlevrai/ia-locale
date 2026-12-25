@@ -1,7 +1,7 @@
 // Handing over to llama.cpp, through the whole plugin.
-import { fakeModel, HOME, log, order, pluginBench } from "./helpers";
+import { fakeModel, HOME, installFakeBasalt, log, order, pluginBench } from "./helpers";
 import { expect } from "bun:test";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const { ask, gateway, llama, on, status, tried } = await pluginBench();
@@ -10,7 +10,7 @@ on("Basalt ne charge pas : un seul repli, après la fin de Basalt, puis plus auc
   order({ freeMiB: 100 });
   const res = await ask();
   expect(await res.text()).toContain("[DONE]");
-  expect(tried().length).toBe(3);
+  expect(tried().length).toBe(4);
   expect(log("llama").length).toBe(1);
   expect(log("llama")[0].at).toBeGreaterThan(Math.max(...log("server").map((e) => e.at)));
   expect(log("llama-request")[0].body!.model).toBe(llama.id);
@@ -18,7 +18,7 @@ on("Basalt ne charge pas : un seul repli, après la fin de Basalt, puis plus auc
   expect(state.modelId).toBe(llama.id);
   expect(state.notice).toMatch(/pas assez de mémoire.*« Muse Glimmer 1\.5 30B — 16 Go.*llama\.cpp.*prochain démarrage/);
   await (await ask()).text();
-  expect(tried().length).toBe(3);
+  expect(tried().length).toBe(4);
   expect(log("llama").length).toBe(1);
   // llama.cpp keeps every route it had.
   expect((await fetch(`${gateway}/props`)).status).toBe(200);
@@ -33,8 +33,24 @@ on("rien pour le remplacer : dit quoi installer, sans boucle", async () => {
     expect(await res.text()).toMatch(/Installe « Muse Glimmer 1\.5 30B — 16 Go/);
     expect((await status()).engine.error).toMatch(/Installe « Muse Glimmer/);
     expect((await ask()).status).toBe(503);
-    expect(tried().length).toBe(3);
+    expect(tried().length).toBe(4);
   } finally {
     fakeModel(llama.main.localName);
+  }
+}, 60_000);
+
+on("programme refusé par Windows : llama.cpp prend le relais, avec le motif", async () => {
+  const exe = join(HOME, "runtime", "basalt-v0.11.0", "bin", "basalt.exe");
+  // Another file, not other contents: this one shares them with every fake program.
+  rmSync(exe);
+  writeFileSync(exe, "pas un programme");
+  try {
+    expect(await (await ask()).text()).toContain("[DONE]");
+    const { engine: state } = await status();
+    expect(state).toMatchObject({ state: "ready", modelId: llama.id });
+    expect(state.notice).toMatch(/Windows n'a pas pu lancer Basalt.*llama\.cpp/);
+  } finally {
+    rmSync(exe);
+    await installFakeBasalt();
   }
 }, 60_000);

@@ -116,8 +116,19 @@ describe("échelle d'essais", () => {
       .map((s) => `${s.ctx / 1024}K/${s.reserveMiB}${s.dflash ? "" : " sans DFlash"}`);
 
   test("16 Go, 15,3 Gio libres : ce qui a chargé sur la carte, dans l'ordre", () => {
-    expect(steps()).toEqual(["64K/300", "32K/512", "64K/1024 sans DFlash"]);
-    expect(steps(light)).toEqual(["128K/1024", "64K/1024", "64K/300", "64K/1024 sans DFlash"]);
+    expect(steps()).toEqual(["64K/300", "48K/300", "32K/300", "64K/1024 sans DFlash"]);
+    expect(steps(light)).toEqual(["128K/1024", "64K/1024", "64K/300", "48K/300", "64K/1024 sans DFlash"]);
+  });
+
+  test("16 Go : 48K toujours essayé après 64K, quelle que soit la VRAM libre", () => {
+    // Down to 14550: 14861 is what the real card had when 48K/300 loaded.
+    for (const pack of [model, light]) {
+      for (let freeMiB = 14550; freeMiB <= 16303; freeMiB += 25) {
+        const tries = steps(pack, { freeMiB });
+        expect(tries.indexOf("48K/300"), `${pack.id} ${freeMiB}`).toBe(tries.indexOf("64K/300") + 1);
+        expect(tries.at(-1), `${pack.id} ${freeMiB}`).toBe("64K/1024 sans DFlash");
+      }
+    }
   });
 
   test("OBS : une réserve plus grande, rien de plus", () => {
@@ -127,17 +138,17 @@ describe("échelle d'essais", () => {
 
   test("part de la VRAM libre, pas de la taille de la carte", () => {
     expect(steps(model, { freeMiB: 23000 })[0]).toBe("128K/1024");
-    expect(steps(big, { freeMiB: 23000 })).toEqual(["128K/1024", "64K/1024", "64K/300", "64K/1024 sans DFlash"]);
+    expect(steps(big, { freeMiB: 23000 })).toEqual(["128K/1024", "64K/1024", "64K/300", "48K/300", "64K/1024 sans DFlash"]);
     // Almost nothing free: one try, the lightest, and the engine decides.
     expect(steps(model, { freeMiB: 5000 })).toEqual(["64K/1024 sans DFlash"]);
-    expect(steps(model, { freeMiB: null }).length).toBe(4);
+    expect(steps(model, { freeMiB: null }).length).toBe(5);
   });
 
   test("réglages : contexte à la main, budget, DFlash coupé", () => {
-    expect(steps(model, { ctx: 16384 })).toEqual(["16K/1024", "16K/300", "16K/512", "16K/1024 sans DFlash"]);
+    expect(steps(model, { ctx: 16384 })).toEqual(["16K/1024", "16K/300", "16K/1024 sans DFlash"]);
     expect(steps(big, { ctx: 262144, freeMiB: 30000 })[0]).toBe("256K/1024");
     expect(steps(light, { budgetMiB: 14600 })[0]).toBe("128K/1067");
-    expect(steps(model, { dflash: false })).toEqual(["128K/1024 sans DFlash", "64K/1024 sans DFlash", "64K/300 sans DFlash", "32K/512 sans DFlash"]);
+    expect(steps(model, { dflash: false })).toEqual(["128K/1024 sans DFlash", "64K/1024 sans DFlash", "64K/300 sans DFlash", "48K/300 sans DFlash", "32K/300 sans DFlash"]);
   });
 
   test("message : ce qui a changé, rien quand tout va bien", () => {
@@ -216,6 +227,18 @@ describe("modèle de remplacement", () => {
     basalt.noteBasaltFailure(pack.id, "crash");
     expect(() => basalt.servingModel(pack, { card: card({ vramTotalMiB: 12227 }), exe: "x", models: MODELS, usable: () => true, ramGb: 64, eligible: true })).toThrow(/Aucun modèle llama\.cpp/);
     expect(pack.description).toMatch(/Sans relais/);
+  });
+
+  test("carte devenue incompatible, sans Muse : le meilleur modèle llama.cpp présent", () => {
+    const here = (id: string) => (m: { id: string }) => m.id === id;
+    const other = MODELS.find((m) => !basalt.isBasalt(m) && m.engine !== "ortaria" && !m.appleOnly && !m.id.startsWith("muse") && m.minVramGb <= 16 && (m.minRamGb ?? 0) <= 32)!;
+    const served = ask({ eligible: false, usable: here(other.id) });
+    expect(served.model.id).toBe(other.id);
+    expect(served.notice).toMatch(/RTX 50.*sert à la place\.$/);
+    // Muse first when it is there; a Basalt that merely failed only hands over to Muse.
+    expect(ask({ eligible: false }).model.id).toBe("muse-glimmer-1.5-30b-16");
+    basalt.noteBasaltFailure(model.id, "crash");
+    expect(() => ask({ usable: here(other.id) })).toThrow(/Installe « Muse/);
   });
 
   test("moteur absent, carte non prévue", () => {

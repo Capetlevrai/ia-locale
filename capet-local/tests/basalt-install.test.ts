@@ -121,13 +121,13 @@ on("annulation pendant uv : uv s'arrête, la suite peut reprendre", async () => 
 on("nouvel essai : seule l'archive abîmée revient, puis le ménage ne touche qu'à Basalt", async () => {
   hits.length = 0;
   truncateSync(join(runtime, "_download_basalt", "uv.zip"), 1000);
-  for (const other of ["basalt-v0.10.0", "b1-cuda-13.5", "ortaria-win-v2"]) mkdirSync(join(runtime, other), { recursive: true });
+  for (const other of ["basalt-v0.10.0", "basalt-v0.10.0.tmp", "basalt-sauvegarde", "basalt-v0.10.0-copie", "b1-cuda-13.5", "ortaria-win-v2"]) mkdirSync(join(runtime, other), { recursive: true });
   order({});
   await install.installBasaltRuntime();
   expect(hits).toEqual(["uv.zip"]);
   expect(install.basaltExe()).toBe(join(dir, "bin", "basalt.exe"));
   expect(JSON.parse(readFileSync(join(dir, "capet-ready.json"), "utf8")).version).toBe("v0.11.0 (fake)");
-  expect(readdirSync(runtime).sort()).toEqual(["b1-cuda-13.5", "basalt-v0.11.0", "ortaria-win-v2"]);
+  expect(readdirSync(runtime).sort()).toEqual(["b1-cuda-13.5", "basalt-sauvegarde", "basalt-v0.10.0-copie", "basalt-v0.11.0", "ortaria-win-v2"]);
   for (const gone of [".uv", "uv.exe"]) expect(existsSync(join(dir, gone)), gone).toBe(false);
   expect(existsSync(join(dir, "bin", "nvblas64_13.dll"))).toBe(false);
   const [python, sync] = log("uv");
