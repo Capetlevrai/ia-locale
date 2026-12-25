@@ -36,7 +36,7 @@ import { PAGE_CHECK } from "./server/page-check";
 import { LOCAL_MODEL_ID, OMP_CLOUD_KEYS, OMP_CONFIG, writeOmpConfig } from "./server/omp";
 import { GATEWAY_PORT, paths, PROVIDER_ID } from "./server/paths";
 import {
-  findServerExe, installOrtariaRuntime, installRuntime, installStrataRuntime, ortariaRuntimeDownload, runtimeDownload, runtimeLabel,
+  dropOlderStrata, findServerExe, installOrtariaRuntime, installRuntime, installStrataRuntime, olderStrataExe, ortariaRuntimeDownload, runtimeDownload, runtimeLabel,
   STRATA_JOB_KEY, strataRuntimeDownload,
 } from "./server/runtime";
 import { saveSettings } from "./server/settings-file";
@@ -432,7 +432,8 @@ export default function contribute(server: PluginServerContext) {
     // Again at each load: the card or its driver may have changed since the download.
     if (model.engine === "strata" && !strataEligible(card, ramGb)) throw new Error(strataNeeds(model));
     const { variant, notice } = await engineVariant(card, values.backend);
-    const exe = findServerExe(variant, model.runtimeTag, model.engine);
+    const exe = findServerExe(variant, model.runtimeTag, model.engine) ?? (model.engine === "strata" ? olderStrataExe() : null);
+    if (model.engine === "strata") dropOlderStrata();
     if (!exe) {
       throw new Error(
         model.engine === "ortaria"

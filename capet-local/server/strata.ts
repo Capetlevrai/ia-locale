@@ -105,6 +105,9 @@ export function writeStrataConfig(launch: StrataLaunch, port: number): string[] 
       "--ctx", String(launch.ctx),
       "--vram-reserve-mib", String(launch.reserveMiB),
       ...(launch.draft ? ["--dmtp5", launch.draft] : []),
+      // On by default since 0.1.96: conversations parked in RAM, which these weights already fill.
+      // Going back to a long text was not faster with it (3.7 s either way).
+      "--conversation-cache-mib", "0",
     ],
     cwd: engineDir,
     tokenizer: tokenizerDir,

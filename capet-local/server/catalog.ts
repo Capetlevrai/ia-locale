@@ -315,20 +315,20 @@ export const ORTARIA_RUNTIME = {
  */
 export const STRATA_RUNTIME = {
   repo: "Niko1221/Strata",
-  tag: "v0.2.42",
-  dirName: "strata-0.1.94",
+  tag: "v0.2.44",
+  dirName: "strata-0.1.96",
   /** From the engine's manifest (engine-component.json, min_driver). */
   minDriver: "580.65",
   sizeMb: 607,
   launcher: {
-    asset: "strata-control-0.1.94-windows-x86_64.zip",
-    size: 65528637,
-    sha256: "2563b53eba1749e26c483614ba6e139c57328044668b54806899ec9eb6886bcd",
+    asset: "strata-control-0.1.96-windows-x86_64.zip",
+    size: 64210729,
+    sha256: "cd2e3e106de2966cc3253ea78a8e2ef0875873ea7d688e53c040b566c0d47a21",
   },
   engine: {
-    asset: "strata-nemochonk-0.1.94-windows-x86_64-cuda-cuda13.tar.gz",
-    size: 571017172,
-    sha256: "d063eaedc110ff1a94cb747ab23d5127b38ce0fc15f1589c32b767372286c785",
+    asset: "strata-nemochonk-0.1.96-windows-x86_64-cuda-cuda13.tar.gz",
+    size: 571777219,
+    sha256: "97d5c923ea4622ae5dffd6e83272dacf5746e925d7874911485164aff617aff5",
   },
 } as const;
 
@@ -900,9 +900,10 @@ export const MODELS: CatalogModel[] = [
     technical: `Strata · Mistral 5 NemoChonk-Nano 95B-A7B (MoE + brouillon DMTP5) · GSQ-RCO ${STRATA_MISTRAL_QUANT}`,
     description:
       "Mistral 5 très compressé, servi par le moteur Strata (téléchargé en 1 clic). Contexte 64K, texte seulement. Windows et carte NVIDIA ; 32 Go de RAM.",
-    // Measured 2026-12-25, Strata 0.1.94, IQ2_XXS + DMTP5, 64K, Windows, 32 GB of RAM:
-    // RTX 4090: 126-130 tok/s with 1536 MiB of VRAM reserved, 111-120 with 4096 (next to OBS), ~23 s to load.
-    // RTX 5080 Laptop 16 GB: 40-54 tok/s. IQ2_S on the RTX 4090: 64-100 tok/s.
+    // Measured 2026-12-26, Strata 0.1.96, IQ2_XXS + DMTP5, 64K, temperature 1, Windows, RTX 4090, 32 GB of RAM:
+    // 151-193 tok/s with 1536 MiB of VRAM reserved, 122-153 with 4096 (next to OBS), ~26 s to load.
+    // Same bench, 0.1.94: 122-125 and 113-116 (it did not draft at that temperature).
+    // RTX 5080 Laptop 16 GB: 40-54 tok/s with 0.1.94, not measured with 0.1.96.
     main: STRATA_MISTRAL_MAIN,
     engine: "strata",
     runtimeTag: STRATA_RUNTIME.dirName,

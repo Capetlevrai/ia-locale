@@ -92,6 +92,37 @@ export function findServerExe(variant: RuntimeVariant, preferredTag?: string, en
   return existsSync(exe) ? exe : null;
 }
 
+/** Strata engines of other versions. Not `strata-data`, which holds the launcher's state. */
+function otherStrataDirs(): string[] {
+  if (!existsSync(paths.runtime)) return [];
+  return readdirSync(paths.runtime)
+    .filter((entry) => /^strata-\d/.test(entry) && entry !== STRATA_RUNTIME.dirName)
+    .map((entry) => join(paths.runtime, entry));
+}
+
+/** An older Strata: it keeps serving until the version this plugin wants is installed. */
+export function olderStrataExe(): string | null {
+  const dir = otherStrataDirs().filter(hasStrataBundle).sort().at(-1);
+  return dir ? join(dir, STRATA_LAUNCHER) : null;
+}
+
+/**
+ * Remove the other Strata versions (0.9 GB each) once this one is installed. Renamed first: Windows
+ * refuses it while the engine runs, where a plain delete would take half its files away.
+ */
+export function dropOlderStrata(): void {
+  if (!hasStrataBundle(join(paths.runtime, STRATA_RUNTIME.dirName))) return;
+  for (const dir of otherStrataDirs()) {
+    try {
+      const gone = dir.endsWith(".old") ? dir : `${dir}.old`;
+      if (gone !== dir) renameSync(dir, gone);
+      rmSync(gone, { recursive: true, force: true });
+    } catch {
+      // Still running: at the next load.
+    }
+  }
+}
+
 export function runtimeDownload() {
   return jobProgress(JOB_KEY);
 }
@@ -204,6 +235,7 @@ export async function installStrataRuntime(): Promise<void> {
   if (progress?.state !== "done" || !hasStrataBundle(dir)) {
     throw new Error(progress?.error ?? "L'installation du moteur Strata a échoué.");
   }
+  dropOlderStrata();
 }
 
 /** Asset sizes from the GitHub release, so progress covers both archives from the start. */
