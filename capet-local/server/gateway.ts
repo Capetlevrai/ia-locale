@@ -22,9 +22,11 @@ export interface GatewayHooks {
   /**
    * Make sure the engine is ready, on `requested` when that is a downloaded model, and
    * return the model id it serves. `idle` tells when no call is in flight: a model swap
-   * waits for it.
+   * waits for it. `since`: stops() when the call arrived, one asked for since then cancels it.
    */
-  ensureEngine(requested: string | null, idle: () => boolean, gone: () => boolean): Promise<string>;
+  ensureEngine(requested: string | null, idle: () => boolean, gone: () => boolean, since?: number): Promise<string>;
+  /** How many times the user stopped the engine. */
+  stops?(): number;
   /** Model the engine serves right now, or null while it is stopped or loading. */
   loadedModel(): string | null;
   streamerFiles?(): boolean;
@@ -170,6 +172,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
     return;
   }
 
+  // Read on arrival: this call may wait minutes behind another one's load.
+  const since = hooks.stops?.();
   const body = await readBody(req);
 
   if (req.url?.startsWith("/capet/")) {
@@ -238,7 +242,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
   try {
     await turn;
     for (;;) {
-      modelId = await hooks.ensureEngine(requested, () => inFlight === 0, () => gone);
+      modelId = await hooks.ensureEngine(requested, () => inFlight === 0, () => gone, since);
       if (gone) {
         note(req, requested, "abandonné");
         return;
@@ -296,9 +300,33 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
     "content-length": String(payload.length),
   };
   if (!isOrtaria) headers.authorization = `Bearer ${hooks.engineKey()}`;
+  /** The engine is gone before the end of its answer: free the call and close the answer, once. */
+  let streaming = false;
+  let lost = false;
+  const engineLost = (message: string) => {
+    if (lost) return;
+    lost = true;
+    release();
+    if (res.destroyed || res.writableEnded) return;
+    const error = JSON.stringify({ error: { message } });
+    if (!res.headersSent) {
+      res.writeHead(502, { "content-type": JSON_TYPE });
+      res.end(error);
+    } else if (streaming) {
+      res.end(`\n\ndata: ${error}\n\n`);
+    } else {
+      // Half an answer must not pass for a whole one.
+      res.destroy();
+    }
+  };
   const upstream = httpRequest(
     { host: "127.0.0.1", port: ENGINE_PORT, method: req.method, path: req.url, headers },
     (upstreamRes) => {
+      streaming = !!upstreamRes.headers["content-type"]?.includes("text/event-stream");
+      const cut = () => {
+        if (!upstreamRes.complete) engineLost("Le moteur s'est arrêté pendant la réponse.");
+      };
+      for (const event of ["aborted", "error", "close"]) upstreamRes.on(event, cut);
       if (convertOrtariaTools && (upstreamRes.statusCode ?? 502) === 200) {
         proxyOrtariaChat(upstreamRes, res, hooks.onActivity, json?.stream === true);
         return;
@@ -313,11 +341,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
       upstreamRes.pipe(res);
     },
   );
-  upstream.on("error", (error) => {
-    release();
-    if (!res.headersSent) res.writeHead(502, { "content-type": JSON_TYPE });
-    res.end(JSON.stringify({ error: { message: error.message } }));
-  });
+  upstream.on("error", (error) => engineLost(error.message));
   // The agent was interrupted: stop the engine's generation too. On the response, not the
   // request: a request's "close" fires once its body is read, long before this point.
   res.on("close", () => {

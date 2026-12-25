@@ -50,6 +50,7 @@ export async function detectNvidiaGpu(): Promise<GpuInfo | null> {
           vramFreeMiB: Number(free),
           computeCap: Number(cap),
           driverMajor: majorMatch ? Number(majorMatch[1]) : undefined,
+          driverVersion: driver || undefined,
           deviceId: 0,
         };
       });
@@ -57,6 +58,16 @@ export async function detectNvidiaGpu(): Promise<GpuInfo | null> {
   } catch {
     return null;
   }
+}
+
+/** Is this driver `wanted` or later? Every number counts: 580.40 is older than 580.65. Unknown: no. */
+export function driverAtLeast(version: string | undefined, wanted: string): boolean {
+  if (!version || !/^\d+(\.\d+)*$/.test(version)) return false;
+  const have = version.split(".").map(Number);
+  for (const [i, need] of wanted.split(".").map(Number).entries()) {
+    if ((have[i] ?? 0) !== need) return (have[i] ?? 0) > need;
+  }
+  return true;
 }
 
 const VENDORS: Record<number, GpuVendor> = { 0x10de: "nvidia", 0x1002: "amd", 0x1022: "amd", 0x8086: "intel" };
@@ -477,17 +488,30 @@ async function readStreamingApp(): Promise<string | null | undefined> {
 
 /** Processes listening on a local TCP port. Empty when none, or when the system can't tell. */
 export async function portOwners(port: number): Promise<number[]> {
+  if (IS_WINDOWS) {
+    const owners = await netstatOwners(port).catch(() => []);
+    if (owners.length > 0) return owners;
+  }
   try {
     if (IS_WINDOWS) {
-      // The state's name depends on Windows' language: a listener is the one whose remote port is 0.
-      const { stdout } = await execCommand("netstat.exe", ["-ano", "-p", "TCP"], { timeout: 5_000 });
-      return [...stdout.matchAll(/^\s*TCP\s+\S+:(\d+)\s+\S+:0\s.*?(\d+)\s*$/gm)].filter((m) => Number(m[1]) === port).map((m) => Number(m[2]));
+      const { stdout } = await execCommand(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", `(Get-NetTCPConnection -State Listen -LocalPort ${port} -ErrorAction Stop).OwningProcess`],
+        { timeout: 10_000 },
+      );
+      return stdout.split(/\s+/).filter(Boolean).map(Number);
     }
     const { stdout } = await execCommand("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { timeout: 5_000 });
     return stdout.split(/\s+/).filter(Boolean).map(Number);
   } catch {
     return [];
   }
+}
+
+async function netstatOwners(port: number): Promise<number[]> {
+  // The state's name depends on Windows' language: a listener is the one whose remote port is 0.
+  const { stdout } = await execCommand("netstat.exe", ["-ano", "-p", "TCP"], { timeout: 5_000 });
+  return [...stdout.matchAll(/^\s*TCP\s+\S+:(\d+)\s+\S+:0\s.*?(\d+)\s*$/gm)].filter((m) => Number(m[1]) === port).map((m) => Number(m[2]));
 }
 
 async function which(command: string): Promise<string | null> {

@@ -28,7 +28,7 @@ import { cancelMtpPatch, isMtpPatchRunning, mtpPatchProgress, probeMtpState, sta
 import * as engine from "./server/engine";
 import { callsInFlight, gatewayError, recentCalls, startGateway, stopGateway } from "./server/gateway";
 import * as stats from "./server/stats";
-import { detectGpu, detectStreamingApp, findOmp, hasNpx, lastStreamingApp, ompVersion, rocmCard } from "./server/hardware";
+import { detectGpu, detectStreamingApp, driverAtLeast, findOmp, hasNpx, lastStreamingApp, ompVersion, rocmCard } from "./server/hardware";
 import { PAGE_CHECK } from "./server/page-check";
 import { LOCAL_MODEL_ID, OMP_CLOUD_KEYS, OMP_CONFIG, writeOmpConfig } from "./server/omp";
 import { GATEWAY_PORT, paths, PROVIDER_ID } from "./server/paths";
@@ -129,12 +129,14 @@ export default function contribute(server: PluginServerContext) {
     return capOk && driverOk;
   }
 
-  /** Strata's CUDA 13 engine: Windows x64, RTX 20 to 50 (its own architecture list), driver R580 or later. */
+  /** Strata's CUDA 13 engine: Windows x64, RTX 20 to 50 (its own architecture list), the driver its manifest asks for. */
   function strataEligible(card: GpuInfo | null, ramGb: number): boolean {
     if (process.platform !== "win32" || process.arch !== "x64" || card?.vendor !== "nvidia") return false;
     if (Math.round(card.vramTotalMiB / 1024) < 16 || ramGb < 30) return false;
-    return [7.5, 8, 8.6, 8.9, 12].includes(card.computeCap) && (card.driverMajor ?? 0) >= 580;
+    return [7.5, 8, 8.6, 8.9, 12].includes(card.computeCap) && driverAtLeast(card.driverVersion, STRATA_RUNTIME.minDriver);
   }
+  const strataNeeds = (model: CatalogModel) =>
+    `${model.label} demande Windows x64, une carte NVIDIA RTX d'au moins 16 Go (pilote ${STRATA_RUNTIME.minDriver} ou plus récent) et 32 Go de RAM.`;
 
   /** Unified model download (RPC + /capet/ admin): installs & verifies Ortaria runtime BEFORE fetching 45.7 GB GGUF. */
   async function startModelDownload(model: CatalogModel, part: "model" | "dflash" | "mtp" = "model"): Promise<{ ok: boolean; message?: string; files?: string[] }> {
@@ -153,7 +155,7 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     if (model.engine === "strata" && !strataEligible(await gpu(), ramGb)) {
-      return { ok: false, message: `${model.label} demande Windows x64, une carte NVIDIA RTX d'au moins 16 Go (pilote 580.65 ou plus récent) et 32 Go de RAM.` };
+      return { ok: false, message: strataNeeds(model) };
     }
     const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : modelFiles(model);
     if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
@@ -256,11 +258,7 @@ export default function contribute(server: PluginServerContext) {
    *   unless another downloaded model still uses them.
    */
   function filesToDelete(model: CatalogModel): string[] {
-    if (model.lora) {
-      return [engine.modelPath(model.lora.localName), `${engine.modelPath(model.lora.localName)}.part`].filter((file) =>
-        existsSync(file),
-      );
-    }
+    if (model.lora) return engine.ownModelFiles(model.lora.localName);
     const names = [model.main.localName];
     const otherActive = (other: CatalogModel) =>
       other.main.localName !== model.main.localName &&
@@ -279,7 +277,7 @@ export default function contribute(server: PluginServerContext) {
       const shared = MODELS.some((other) => [other.strata?.draft.localName, other.strata?.tokenizer.localName].includes(own) && otherActive(other));
       if (own && !shared) names.push(own);
     }
-    return names.flatMap((name) => [engine.modelPath(name), `${engine.modelPath(name)}.part`]).filter((file) => existsSync(file));
+    return names.flatMap((name) => engine.ownModelFiles(name));
   }
 
   function startModelMtpPatch(model: CatalogModel): { ok: boolean; message?: string } {
@@ -313,7 +311,7 @@ export default function contribute(server: PluginServerContext) {
     const inUse = new Set(MODELS.flatMap((m) => [m.main, m.ple, m.mmproj, m.dflash]).map((f) => f?.localName));
     for (const name of files.flatMap((f) => f.replaces ?? [])) {
       if (inUse.has(name)) continue;
-      for (const file of [engine.modelPath(name), `${engine.modelPath(name)}.part`]) {
+      for (const file of engine.ownModelFiles(name)) {
         try {
           rmSync(file, { force: true });
         } catch {
@@ -357,6 +355,8 @@ export default function contribute(server: PluginServerContext) {
     }
     const card = await gpu();
     if (!card) throw new Error(NO_GPU);
+    // Again at each load: the card or its driver may have changed since the download.
+    if (model.engine === "strata" && !strataEligible(card, ramGb)) throw new Error(strataNeeds(model));
     const { variant, notice } = await engineVariant(card, values.backend);
     const exe = findServerExe(variant, model.runtimeTag, model.engine);
     if (!exe) {
@@ -371,6 +371,7 @@ export default function contribute(server: PluginServerContext) {
       );
     }
     const next = { ...engine.makePlan(model, exe, variant, values, revision, card, await detectStreamingApp()), notice };
+    await engine.keepFallback(next);
     if (next.budgetMiB !== null) {
       const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
       if (next.budgetMiB < min) {
@@ -521,23 +522,55 @@ export default function contribute(server: PluginServerContext) {
   /** Stop asked for by the user or by Paseo closing the plugin: also gives up the loads in progress or waiting. */
   async function stopEngine(): Promise<void> {
     stops++;
+    allowStrata();
     dropReload();
     engine.cancelPendingStart();
     await engine.stop();
   }
 
+  /** A second death of Strata's engine this soon after the first one: loading again does not help. */
+  const STRATA_RELOAD_MS = 10 * 60_000;
+  let strataLostAt = -Infinity;
+  /** Why Strata is not loaded for an agent any more, until the user stops it or applies again. */
+  let strataBlocked: string | null = null;
+  function allowStrata(): void {
+    strataLostAt = -Infinity;
+    strataBlocked = null;
+  }
+  engine.onStrataLost((of) => {
+    const again = Date.now() - strataLostAt < STRATA_RELOAD_MS;
+    strataLostAt = Date.now();
+    if (again) {
+      strataBlocked = `${engine.engineStatus().error} Il s'est arrêté deux fois de suite : ferme quelques applications, puis relance le modèle avec « Appliquer ».`;
+      engine.engineStatus().error = strataBlocked;
+      return;
+    }
+    // Loaded once more, with the RAM and the VRAM free now.
+    const before = stops;
+    const replan = () => plan({}, of.model.id);
+    void replan()
+      .then((next) => startOrFallBack(next, replan, before))
+      .then(syncAgentConfig)
+      .catch((error: unknown) => {
+        // Stopped, or replaced by another load: nothing to hold back.
+        if (stops !== before || engine.engineStatus().state !== "error") return;
+        strataBlocked = error instanceof Error ? error.message : String(error);
+        engine.engineStatus().error = strataBlocked;
+      });
+  });
+
   /** Load `next`; when its engine dies while loading and another one takes over (ROCm -> Vulkan), load that one. */
-  async function startOrFallBack(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>): Promise<engine.EnginePlan> {
+  async function startOrFallBack(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>, before: number): Promise<engine.EnginePlan> {
     await engineOwned();
-    return startNow(next, replan);
+    return startNow(next, replan, before);
   }
 
-  /** Same, engineOwned() already awaited: the load starts before this returns its promise. */
-  async function startNow(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>): Promise<engine.EnginePlan> {
+  /** Same, engineOwned() already awaited: the load starts before this returns its promise. `before`: `stops` when it was asked for. */
+  async function startNow(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>, before = stops): Promise<engine.EnginePlan> {
     assertActive();
+    if (stops !== before) throw new Error(CANCELED);
     // This load replaces the engine: whatever waited for that one is void.
     if (!engine.isServing(next)) dropReload();
-    const before = stops;
     try {
       await engine.start(next);
       return next;
@@ -555,8 +588,10 @@ export default function contribute(server: PluginServerContext) {
     requested: string | null = null,
     idle: () => boolean = () => callsInFlight() === 0,
     gone: () => boolean = () => false,
+    since = stops,
   ): Promise<string> {
     assertActive();
+    await engine.checkStrata();
     // A reload that waited for a quiet moment is starting: this call goes to the new engine.
     if (reloading) await reloading;
     const name = requested?.trim();
@@ -567,8 +602,11 @@ export default function contribute(server: PluginServerContext) {
     if (!modelInstalled(target)) throw new Error(`${target.label} n'est pas téléchargé`);
     if (engine.isReady() && engine.currentPlan()?.model.id === target.id) return target.id;
 
+    // Stopped since this call arrived, while it waited for its turn.
+    if (stops !== since) throw new Error(CANCELED);
+    if (target.engine === "strata" && strataBlocked) throw new Error(strataBlocked);
+
     // Validate before engine.start replaces the current model. Keep the target across backend retries.
-    const before = stops;
     const replan = () => plan({}, target.id);
     let next = await replan();
     while (!idle() && !gone()) {
@@ -578,8 +616,7 @@ export default function contribute(server: PluginServerContext) {
       if (!gone()) next = await replan();
     }
     if (gone()) return target.id;
-    if (stops !== before) throw new Error(CANCELED);
-    const served = await startOrFallBack(next, replan);
+    const served = await startOrFallBack(next, replan, since);
     await syncAgentConfig(served);
     return target.id;
   }
@@ -644,8 +681,11 @@ export default function contribute(server: PluginServerContext) {
 
   async function reasoningBudget(effort: string | null): Promise<number | null> {
     const { values } = await readSettings();
-    if (!values.reasoningLimit) return null;
-    const allowed = engine.currentPlan()?.model.reasoningEfforts;
+    return values.reasoningLimit ? reasoningCap(effort, engine.currentPlan()?.model.reasoningEfforts) : null;
+  }
+
+  /** Also what the settings screen announces, level by level. */
+  function reasoningCap(effort: string | null, allowed: string[] | null | undefined): number {
     const fallback = allowed && !allowed.includes("medium") && allowed.includes("high") ? "high" : "medium";
     // Models with a "medium" level (Muse, Swift) get more at "high" than at "medium".
     if ((effort ?? fallback) === "high" && allowed?.includes("medium")) return 16384;
@@ -707,6 +747,8 @@ export default function contribute(server: PluginServerContext) {
       const parsed = LocalSettingsSchema.partial().parse(body);
       const overrides = Object.fromEntries(Object.entries(parsed).filter(([key]) => sent.includes(key))) as Partial<LocalSettings>;
       paused = false;
+      allowStrata();
+      const before = stops;
       const replan = () => plan(overrides);
       const next = await replan();
       lastActivity = Date.now();
@@ -714,7 +756,7 @@ export default function contribute(server: PluginServerContext) {
       // created afterwards would start with the test's context window.
       const loaded = Object.keys(overrides).length === 0 ? syncAgentConfig : undefined;
       try {
-        await new Promise<void>((settled, failed) => void loadWhenQuiet(next, { replan, loaded, settled }).catch(failed));
+        await new Promise<void>((settled, failed) => void loadWhenQuiet(next, { replan, loaded, settled }, before).catch(failed));
       } catch {
         // Status carries the error and log tail.
       }
@@ -768,8 +810,7 @@ export default function contribute(server: PluginServerContext) {
    * Every « Apply » goes through here: a load that really replaces the engine waits for the
    * answers in progress. Returns true when it does; throws when the load can't start.
    */
-  async function loadWhenQuiet(next: engine.EnginePlan, load: Load): Promise<boolean> {
-    const before = stops;
+  async function loadWhenQuiet(next: engine.EnginePlan, load: Load, before: number): Promise<boolean> {
     await engineOwned();
     assertActive();
     if (stops !== before) throw new Error(CANCELED);
@@ -895,6 +936,7 @@ export default function contribute(server: PluginServerContext) {
       }));
     },
     ensureEngine,
+    stops: () => stops,
     streamerFiles: () => !!engine.currentPlan()?.streamerFiles,
     loadedModel: () => (engine.isReady() ? (engine.currentPlan()?.model.id ?? null) : null),
     onActivity: () => (lastActivity = Date.now()),
@@ -1166,8 +1208,9 @@ export default function contribute(server: PluginServerContext) {
             }
             return modelJob;
           })(),
+          reasoningCaps: m.engine === "ortaria" ? null : (m.reasoningEfforts ?? []).map((effort) => ({ effort, tokens: reasoningCap(effort, m.reasoningEfforts) })),
           features: {
-            mtp: m.mtp,
+            mtp: engine.mtpWorks(m, card),
             dflash: !!m.dflash,
             dflashLabel: m.dflash?.specType === "draft-dflash2" ? "DFlash-2" : "DFlash",
             vision: !!m.mmproj,
@@ -1283,6 +1326,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(applyRpc, async (_input, { paseo }) => {
     rememberClient(paseo);
     paused = false;
+    allowStrata();
     const previousUsedMiB = engine.isReady() ? (engine.engineStatus().vramUsedMiB ?? 0) : 0;
     gpuCache = null; // fresh free-VRAM reading for the message
     const before = stops;
@@ -1306,7 +1350,7 @@ export default function contribute(server: PluginServerContext) {
       waiting = await loadWhenQuiet(next, {
         replan: () => plan(),
         loaded: (served) => syncAgentConfig(served).then(() => refreshProvider(paseo)),
-      });
+      }, before);
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }

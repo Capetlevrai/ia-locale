@@ -50,6 +50,13 @@ export function strataRamProblem(freeGib: number, streaming: boolean): string {
   );
 }
 
+/**
+ * More VRAM than any card has. As « min_free_vram_mib », which the launcher only reads when it
+ * loads its model AGAIN, it answers 503 instead of starting a dead engine by itself with the RAM
+ * figures of the first launch. The plugin sees it and loads with new ones (engine.ts, checkStrata).
+ */
+const NEVER_RELOAD_MIB = 16 * 1024 * 1024;
+
 /** Everything Strata writes: run config, converted tokenizer, its own state. Under `runtime`, which the uninstaller removes. */
 const stateDir = join(paths.runtime, "strata-data");
 const configFile = join(stateDir, "config.json");
@@ -105,6 +112,7 @@ export function writeStrataConfig(launch: StrataLaunch, port: number): string[] 
     // The launcher's own drafters. DMTP5 is asked for by its file, below.
     drafting: "off",
     vram_reserve_mib: launch.reserveMiB,
+    min_free_vram_mib: NEVER_RELOAD_MIB,
     ...(launch.draft ? { nemochonk_dmtp5: launch.draft } : {}),
     ...(launch.gpu !== null ? { gpu: launch.gpu } : {}),
   };

@@ -58,6 +58,8 @@ let child: ChildProcess | null = null;
 let current: EnginePlan | null = null;
 /** planKey(current): what the engine really runs with, after load() fell back from the reinforced profile too. */
 let requestedKey: string | null = null;
+/** planKey(current) as asked for, before any of that. */
+let askedKey: string | null = null;
 let starting: Promise<void> | null = null;
 /** The plan `starting` is loading. */
 let startingPlan: EnginePlan | null = null;
@@ -138,6 +140,15 @@ export function modelPath(localName: string): string {
   return direct;
 }
 
+/**
+ * What the plugin itself wrote for a model file. Never what a « .path » pointer leads to: that
+ * file is the user's, and stays when the model is deleted.
+ */
+export function ownModelFiles(localName: string): string[] {
+  const direct = join(paths.models, localName);
+  return [direct, `${direct}.part`, `${direct}.path`].filter((file) => existsSync(file));
+}
+
 /** AMD card on Linux with the Vulkan engine (Mesa RADV): see AMD_LINUX_FIT_MARGIN_MIB. */
 export function isAmdLinuxVulkan(gpuVendor: GpuVendor | undefined, variant: RuntimeVariant, platform: NodeJS.Platform = process.platform): boolean {
   return gpuVendor === "amd" && platform === "linux" && variant === "vulkan";
@@ -169,7 +180,14 @@ const STREAMER_MODELS = [
   "muse-glimmer-1.5-30b-uncensored-24",
   "swift-qwen4-35b-a3b-24",
 ];
+/** Free VRAM the reinforced profile needs. */
+const STREAMER_MIN_FREE_MIB = 20480;
 const isRtx4090 = (name: string) => /RTX 4090$/i.test(name.trim());
+
+/** Does MTP serve on this card? Strata's launcher drops its draft on RTX 20 (compute capability 7.5). */
+export function mtpWorks(model: CatalogModel, card: Partial<Pick<GpuInfo, "computeCap">> | null): boolean {
+  return model.mtp && !(isStrata(model) && card?.computeCap !== undefined && card.computeCap < 8);
+}
 
 /**
  * Resolve the user's choices against what the model and disk allow. `streamingApp` is frozen
@@ -181,7 +199,7 @@ export function makePlan(
   variant: RuntimeVariant,
   settings: LocalSettings,
   revision: string,
-  card: Pick<GpuInfo, "vendor" | "name" | "vramTotalMiB">,
+  card: Pick<GpuInfo, "vendor" | "name" | "vramTotalMiB"> & Partial<Pick<GpuInfo, "computeCap">>,
   streamingApp: string | null,
 ): EnginePlan {
   const { vendor: gpuVendor, vramTotalMiB } = card;
@@ -190,16 +208,17 @@ export function makePlan(
   const streamer = streamerActive && IS_WINDOWS && gpuVendor === "nvidia" && isRtx4090(card.name) &&
     settings.contextMode !== "budget" && STREAMER_MODELS.includes(model.id);
   const dflashReady = !!model.dflash && existsSync(modelPath(model.dflash.localName));
+  const mtp = mtpWorks(model, card);
   let speculative: EnginePlan["speculative"];
   switch (settings.speculative) {
     case "none":
       speculative = "none";
       break;
     case "dflash":
-      speculative = dflashReady ? "dflash" : model.mtp ? "mtp" : "none";
+      speculative = dflashReady ? "dflash" : mtp ? "mtp" : "none";
       break;
     case "mtp":
-      speculative = model.mtp ? "mtp" : "none";
+      speculative = mtp ? "mtp" : "none";
       break;
     default:
       if (dflashReady && model.dflash?.defaultOn) {
@@ -218,7 +237,7 @@ export function makePlan(
       // -> 29.6 written, 1716 -> 1429 read. Drafts accepted 45-51 % (~70 % on the RTX 4090).
       // Same card with the AMD Linux placement (vision on the CPU, --load-mode none, margin
       // AMD_LINUX_FIT_MARGIN_MIB): still a loss, 90.1 -> 81.7 written, 2298 -> 1887 read.
-      speculative = model.mtp && gpuVendor !== "amd" ? "mtp" : "none";
+      speculative = mtp && gpuVendor !== "amd" ? "mtp" : "none";
   }
   // llama.cpp b13494 (PR #34486) supports vision + DFlash-2 simultaneously (verified on Muse Glimmer 1.5 at 227 tok/s).
   const vision = settings.vision && !!model.mmproj && existsSync(modelPath(model.mmproj.localName));
@@ -619,21 +638,48 @@ function processOf(model: Pick<CatalogModel, "engine">): { name: string; log: st
   return { name: "llama-server", log: "llama-server.log", health: "/health" };
 }
 
+/** Tries to learn which program holds the engine's port, on a PC too busy to say. */
+const OWNER_TRIES = 5;
+
+/** What Strata's launcher answers on /health: `loaded` is false once its engine is gone. */
+interface StrataHealth {
+  service?: string;
+  loaded?: boolean;
+}
+
+function parseHealth(text: string): StrataHealth | null {
+  try {
+    return JSON.parse(text) as StrataHealth | null;
+  } catch {
+    return null;
+  }
+}
+
 /** `spawnError`: a process that never started has no exit code. */
 async function waitHealthy(proc: ChildProcess, timeoutMs: number, model: CatalogModel, spawnError: () => Error | null): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   const { name, health } = processOf(model);
   const url = `http://127.0.0.1:${ENGINE_PORT}${health}`;
+  let unknown = 0;
   while (Date.now() < deadline) {
     const failure = spawnError();
     if (failure) throw failure;
     if (proc.exitCode !== null) throw new Error(`${name} s'est arrêté (code ${proc.exitCode})`);
-    const healthy = await fetch(url).then((res) => res.ok, () => false); // Not listening yet.
-    if (healthy) {
-      // Another program on that port answers just as well. Owner unknown: trust the answer.
-      const owners = proc.pid ? await portOwners(ENGINE_PORT) : [];
-      if (owners.length === 0 || owners.includes(proc.pid!)) return;
-      throw new Error(`Le port ${ENGINE_PORT} est déjà utilisé par un autre programme : ferme-le, puis relance le modèle.`);
+    const answer = await fetch(url).then((res) => (res.ok ? res.text() : null)).catch(() => null); // Not listening yet.
+    if (answer !== null) {
+      // Another program on that port answers just as well, and would get the key and the conversations.
+      const taken = `Le port ${ENGINE_PORT} est déjà utilisé par un autre programme : ferme-le, puis relance le modèle.`;
+      const owners = await portOwners(ENGINE_PORT);
+      if (owners.length > 0 && !owners.includes(proc.pid!)) throw new Error(taken);
+      // Linux and macOS: lsof may not be installed, the answer is trusted.
+      if (owners.length > 0 || !IS_WINDOWS) {
+        if (!isStrata(model)) return;
+        const strata = parseHealth(answer);
+        if (strata?.service !== "strata") throw new Error(taken);
+        if (strata.loaded === true) return;
+      } else if (++unknown >= OWNER_TRIES) {
+        throw new Error(`Impossible de vérifier quel programme répond sur le port ${ENGINE_PORT}. Relance le modèle ; si cela continue, redémarre le PC.`);
+      }
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
@@ -908,7 +954,19 @@ async function launch(
       // Best-effort only: some sandboxed environments disallow changing priority.
     }
   }
-  writeFileSync(paths.state, JSON.stringify({ enginePid: proc.pid }));
+  try {
+    writeFileSync(paths.state, JSON.stringify({ enginePid: proc.pid }));
+  } catch (error) {
+    // Without its number on disk, nothing would stop this process after a restart of Paseo.
+    if (!superseded()) {
+      status.state = "error";
+      status.error = `${processInfo.name} a été arrêté : son numéro n'a pas pu être enregistré (${error instanceof Error ? error.message : String(error)})`;
+    }
+    await terminate(proc);
+    if (child === proc) child = null;
+    log.end();
+    return "error";
+  }
   let memoryFailure = false;
   for (const stream of [proc.stdout, proc.stderr]) {
     stream?.on("data", (chunk: Buffer) => {
@@ -984,6 +1042,10 @@ async function launch(
       status.engineName = engineName(plan.model, !!glimmer);
       status.state = "ready";
     }
+    if (strata) {
+      const watch = setInterval(() => (child === proc ? void checkStrata() : clearInterval(watch)), STRATA_WATCH_MS);
+      watch.unref();
+    }
     return "ok";
   } catch (error) {
     if (!superseded()) {
@@ -1000,6 +1062,47 @@ async function launch(
   }
 }
 
+const STRATA_WATCH_MS = 3000;
+let strataLost: ((plan: EnginePlan) => void) | null = null;
+let strataCheck: Promise<void> | null = null;
+
+/** `listener` is called once Strata's engine died and its launcher was stopped: up to it to load again. */
+export function onStrataLost(listener: (plan: EnginePlan) => void): void {
+  strataLost = listener;
+}
+
+/**
+ * Strata's launcher stays up when its engine dies, and says so in /health. It must not start the
+ * engine again by itself, with the RAM figures of the first launch (NEVER_RELOAD_MIB): it goes too.
+ */
+export function checkStrata(): Promise<void> {
+  return (strataCheck ??= stopDeadStrata().finally(() => (strataCheck = null)));
+}
+
+async function stopDeadStrata(): Promise<void> {
+  const proc = child;
+  const plan = current;
+  const mine = generation;
+  if (!proc || !plan || !isStrata(plan.model) || !isReady()) return;
+  const late = new AbortController();
+  const timer = setTimeout(() => late.abort(), 5000);
+  const answer = await fetch(`http://127.0.0.1:${ENGINE_PORT}/health`, { signal: late.signal })
+    .then((res) => res.text())
+    .catch(() => "");
+  clearTimeout(timer);
+  if (parseHealth(answer)?.loaded !== false || child !== proc || !isReady()) return;
+  const reason = strataFailure();
+  // `child` stays until the process is gone: a load asked for meanwhile waits for it too.
+  status.state = "error";
+  await terminate(proc);
+  if (child === proc) child = null;
+  // Stopped or replaced meanwhile. The status is read again: "exit" and stop() change it too.
+  if (generation !== mine || engineStatus().state !== "error") return;
+  status.engineName = null;
+  status.error = `Le moteur Strata s'est arrêté${reason ? ` : ${reason}` : ""}. Voir ${join(paths.logs, processOf(plan.model).log)}`;
+  strataLost?.(plan);
+}
+
 /** What makes two plans the same engine launch: only what changes how it runs, not the settings revision. */
 function planKey(plan: EnginePlan): string {
   const { model, exe, variant, speculative, vision, visionOnCpu, ctx, budgetMiB, temperature } = plan;
@@ -1012,6 +1115,20 @@ function planKey(plan: EnginePlan): string {
 /** Loaded, and loading `plan` would change nothing. */
 export function isServing(plan: EnginePlan): boolean {
   return isReady() && requestedKey === planKey(plan);
+}
+
+/**
+ * `plan` asks again for the reinforced profile the loaded engine had to give up: while the VRAM is
+ * still too short for it, loading again would only end in the same fallback. Then `plan` takes
+ * that fallback at once, and isServing() sees that nothing changes.
+ */
+export async function keepFallback(plan: EnginePlan): Promise<void> {
+  const same = () => isReady() && requestedKey !== askedKey && planKey(plan) === askedKey;
+  if (!plan.streamer || !plan.streamerFallback || !same()) return;
+  const freeMiB = (await detectGpu())?.vramFreeMiB;
+  // The loaded engine leaves first: what it holds counts as free.
+  if (freeMiB === undefined || status.vramUsedMiB === null || !same()) return;
+  if (freeMiB + status.vramUsedMiB < STREAMER_MIN_FREE_MIB) Object.assign(plan, plan.streamerFallback, { streamer: false });
 }
 
 /**
@@ -1051,7 +1168,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     await stop();
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
-    requestedKey = planKey(plan);
+    requestedKey = askedKey = planKey(plan);
     current = plan;
     Object.assign(status, {
       state: "starting",
@@ -1076,14 +1193,14 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     const streaming = plan.streamerActive;
     const freeBefore = gpuInfo?.vramFreeMiB ?? null;
-    if (plan.streamer && plan.streamerFallback && (freeBefore === null || freeBefore < 20480)) {
+    if (plan.streamer && plan.streamerFallback && (freeBefore === null || freeBefore < STREAMER_MIN_FREE_MIB)) {
       // Automatic mode never refuses to load: keep the common settings. Changed in place, so that
       // currentPlan() stays the object the caller holds.
       Object.assign(plan, plan.streamerFallback, { streamer: false });
       requestedKey = planKey(plan);
       status.ctx = plan.ctx;
     }
-    if (plan.streamer && (freeBefore === null || freeBefore < 20480)) {
+    if (plan.streamer && (freeBefore === null || freeBefore < STREAMER_MIN_FREE_MIB)) {
       status.state = "error";
       status.error = "Mode streamer : moins de 20 Gio de VRAM disponibles ou mesure impossible. Chargement annulé pour protéger OBS.";
       throw new Error(status.error);

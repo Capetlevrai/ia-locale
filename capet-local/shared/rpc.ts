@@ -22,6 +22,8 @@ export interface GpuInfo {
   computeCap: number;
   /** Major NVIDIA driver version (e.g. 621 for 621.01), undefined for other vendors. */
   driverMajor?: number;
+  /** Whole NVIDIA driver version ("580.65", "580.65.06" on Linux). */
+  driverVersion?: string;
   /** PCI device id of the chip (0x7550 for an RX 9070 XT), 0 when unknown. */
   deviceId: number;
 }
@@ -56,6 +58,8 @@ export interface ModelStatus {
   ownEngine: boolean;
   installed: boolean;
   download: Progress | null;
+  /** Most tokens of thinking per effort level when the limit is on, null when this model's engine has no limit. */
+  reasoningCaps: { effort: string; tokens: number }[] | null;
   features: { mtp: boolean; dflash: boolean; dflashLabel?: "DFlash" | "DFlash-2"; vision: boolean; forceVisionOnCpu?: boolean };
   /** Smallest VRAM budget (MiB) that holds this model with the current vision/DFlash choice and a 16K context. */
   minBudgetMiB: number;

@@ -312,6 +312,8 @@ export const STRATA_RUNTIME = {
   repo: "Niko1221/Strata",
   tag: "v0.2.42",
   dirName: "strata-0.1.94",
+  /** From the engine's manifest (engine-component.json, min_driver). */
+  minDriver: "580.65",
   sizeMb: 607,
   launcher: {
     asset: "strata-control-0.1.94-windows-x86_64.zip",
