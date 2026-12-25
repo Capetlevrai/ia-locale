@@ -369,12 +369,15 @@ function buildOrtariaEnv(plan: EnginePlan, baseEnv?: NodeJS.ProcessEnv, fastPref
 }
 
 // Experimental, locally built sm_89 fork. Never route other models or --fit to it.
-function glimmer4090(plan: EnginePlan, gpu: GpuInfo | null, budget: number | null): string | null {
-  if (!IS_WINDOWS || process.env.CAPET_GLIMMER_4090 !== "1" ||
+// The marker file also allows it while OBS runs and with vision on the card. Measured 2026-12-25 with OBS
+// recording at 1440p60, high effort, CUDA graphs off: 122 tok/s against 97 for llama.cpp b13494.
+function glimmer4090(plan: EnginePlan, gpu: GpuInfo | null, budget: number | null, live: boolean, free: number | null): string | null {
+  const marked = existsSync(paths.glimmer4090);
+  if (!IS_WINDOWS || (!marked && (live || process.env.CAPET_GLIMMER_4090 !== "1")) ||
       !gpu || gpu.vendor !== "nvidia" || gpu.index < 0 || !/RTX 4090$/i.test(gpu.name.trim()) ||
       !plan.variant.startsWith("cuda-") || plan.model.id !== "muse-glimmer-1.5-30b-24" ||
       plan.speculative !== "dflash" || plan.ctx !== 65536 || plan.budgetMiB !== null ||
-      (plan.vision && !plan.visionOnCpu) || budget === null || budget < 19500) return null;
+      (marked ? free === null || free < 20500 : (plan.vision && !plan.visionOnCpu) || budget === null || budget < 19500)) return null;
   const exe = join(paths.runtime, "glimmer-72a7e38-sm89", "llama-server.exe");
   return existsSync(exe) ? exe : null;
 }
@@ -963,6 +966,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     // so we reserve the draft weights + ~512 MiB KV/compute headroom in marginMiB to avoid OOM on first request.
     const dflashUnaccounted = plan.speculative === "dflash" && plan.model.dflash ? Math.ceil(plan.model.dflash.size / MIB) + 512 : 0;
     const fitUnaccounted = (amdTight || isMetal ? 0 : FIT_UNACCOUNTED_MIB + (hasPle(plan.model) ? 650 : 0)) + dflashUnaccounted;
+    let glimmerExe = vmCapped ? null : glimmer4090(plan, gpuInfo, budgetMiB, !!streamingApp, freeBefore);
     for (;;) {
       const marginMiB = budgetMiB !== null && freeBefore !== null ? Math.max(512, freeBefore - budgetMiB + fitUnaccounted - adjustMiB) : 1024;
       const offload = !isMetal && plan.ctx === null && budgetMiB !== null &&
@@ -985,7 +989,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         superseded,
         isOrtaria(plan.model) ? ortariaExperts : undefined,
         !!streamingApp,
-        streamingApp || vmCapped || memoryRetried ? null : glimmer4090(plan, gpuInfo, budgetMiB),
+        memoryRetried ? null : glimmerExe,
         fastPrefill,
       );
       if (superseded()) {
@@ -1022,6 +1026,13 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
             "ou couper la vision, dans IA locale.";
         }
         return;
+      }
+      if (glimmerExe) {
+        // The fork did not start: the regular llama.cpp takes over.
+        glimmerExe = null;
+        status.state = "starting";
+        status.error = null;
+        continue;
       }
       if (outcome === "memory" && adjustMiB > 0) {
         // The corrected margin was too tight: back to --fit's own estimate.

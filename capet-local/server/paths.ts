@@ -44,6 +44,8 @@ export const paths = {
   calibration: join(base, "calibration.json"),
   /** Tests: while this file exists, the ROCm engine is offered on any Windows PC and runs on its CPU. */
   rocmTest: join(base, "rocm-test"),
+  /** RTX 4090: while this file exists, Muse 24 GB runs on the Glimmer-3090 fork, even while streaming. */
+  glimmer4090: join(base, "glimmer-4090.enabled"),
 };
 
 for (const dir of [paths.runtime, paths.models, paths.omp, paths.logs]) {
