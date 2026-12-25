@@ -524,6 +524,16 @@ if ($NoModel) {
     Write-Host ""
     Ok "Modèle téléchargé"
 
+    # Weights kept from an earlier install: nothing was downloaded, so the engine did not come with them.
+    $status = Get-Status
+    if (-not $status.runtime.installed) {
+      Write-Host "  Téléchargement du moteur ($($status.runtime.label))..."
+      try { Invoke-RestMethod -Method Post "$Gateway/capet/install-runtime" -TimeoutSec 1800 | Out-Null } catch { Fail "Moteur non installé : $(Get-ApiError $_)" }
+      $status = Get-Status
+      if (-not $status.runtime.installed) { Fail "Le moteur ($($status.runtime.label)) ne s'est pas installé. Relance l'installation." }
+      Ok "Moteur installé : $($status.runtime.label)"
+    }
+
     # Existing Unsloth Qwen4 file with the earlier MTP: patch blk.40.* in place (~0.5 GB) instead of re-downloading.
     Start-Sleep 2
     $mtpCheck = (Get-Status).models | Where-Object { $_.id -eq $model.id }

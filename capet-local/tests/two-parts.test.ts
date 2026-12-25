@@ -1,7 +1,7 @@
 // Qwen4 non censuré : les poids d'avant (un seul fichier) servent encore, les nouveaux arrivent en deux.
 import { card, fakeModel, HOME } from "./helpers";
 import { expect, test } from "bun:test";
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { LocalSettingsSchema } from "../shared/settings";
 import { MODELS } from "../server/catalog";
@@ -28,5 +28,26 @@ test("un fichier, deux fichiers, ou les deux", () => {
     expect(after(args(m), "--ple")).toBe(table);
     rmSync(whole);
     expect(engine.wholeFile(m)).toBe(null);
+  }
+});
+
+test("supprimer un autre Qwen4 garde le projecteur de l'ancien fichier unique", async () => {
+  const [old, other] = both;
+  expect(old.mmproj!.localName).toBe(other.mmproj!.localName);
+  for (const name of [old.wholeName!, old.mmproj!.localName, other.main.localName, other.ple!.localName]) fakeModel(name);
+  for (const name of [old.main.localName, old.ple!.localName]) rmSync(join(HOME, "models", name), { force: true });
+  const handlers = new Map<string, (input: unknown, context: unknown) => Promise<{ ok: boolean }>>();
+  const contribute = (await import("../index.server")).default;
+  const store = { read: async () => ({ status: "ready", values: LocalSettingsSchema.parse({ modelId: old.id }), revision: "1" }), subscribe: () => () => {} };
+  const close = contribute({ registerSettings: () => store, handle: (rpc: { name: string }, run: never) => void handlers.set(rpc.name, run), before() {}, on() {} } as never) as () => unknown;
+  try {
+    const run = [...handlers].find(([name]) => /delete/i.test(name))![1];
+    expect(await run({ modelId: other.id }, {})).toMatchObject({ ok: true });
+    expect(existsSync(join(HOME, "models", old.mmproj!.localName))).toBe(true);
+    expect(existsSync(join(HOME, "models", old.wholeName!))).toBe(true);
+    expect(existsSync(join(HOME, "models", other.main.localName))).toBe(false);
+    expect(existsSync(join(HOME, "models", other.ple!.localName))).toBe(false);
+  } finally {
+    await close();
   }
 });

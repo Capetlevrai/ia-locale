@@ -312,7 +312,8 @@ export default function contribute(server: PluginServerContext) {
     const names = [model.main.localName, ...(model.wholeName ? [model.wholeName] : [])];
     const otherActive = (other: CatalogModel) =>
       other.main.localName !== model.main.localName &&
-      (existsSync(engine.modelPath(other.main.localName)) ||
+      (!!engine.wholeFile(other) ||
+        existsSync(engine.modelPath(other.main.localName)) ||
         existsSync(`${engine.ownModelPath(other.main.localName)}.part`) ||
         isRunning(`model:${other.id}`));
     const draft = model.dflash?.localName;
