@@ -1,8 +1,8 @@
 # Moteurs d'inférence suivis
 
-Le plugin tourne sur **llama.cpp**, et sur lui seul. Cette page suit huit autres moteurs
+Le plugin tourne sur **llama.cpp**, sauf deux profils Mistral 5 (Ortaria et Strata). Cette page suit huit autres moteurs
 (Strata, PolyStrata, Basalt, Maya, RustingStrata, TensorFold, **Ortaria** et **NInfer-all**) pour savoir si l'un d'eux mérite un jour d'être proposé en
-option. **Aucun n'est installé, téléchargé ni lancé par le plugin ou par l'installateur.**
+option. **L'installateur n'en installe aucun** ; le plugin télécharge Ortaria ou Strata seulement avec un profil Mistral 5 qui en a besoin.
 
 Dernière mise à jour : 2026-12-21.
 

@@ -92,13 +92,28 @@ locale, « Moteur ») et garde celui qui va le plus vite chez toi.
 - **Streamer** : le mode streamer s'active tout seul quand OBS, OBS Enhanced ou Streamlabs est
   ouvert au chargement du modèle. L'IA laisse de la VRAM libre, passe en priorité réduite et limite
   son contexte. Une RTX 4090 sous Windows a en plus un profil renforcé avec Muse 1.5 30B 24 Go,
-  Swift Qwen4 24 Go et Mistral 5 Turbo. L'interrupteur « Mode streamer » du panneau le force ou le
+  Swift Qwen4 24 Go, Mistral 5 Turbo et Mistral 5 Strata. L'interrupteur « Mode streamer » du panneau le force ou le
   coupe. Si un modèle est déjà chargé, « Appliquer » le recharge, après la réponse en cours. La page
   IA locale propose Automatique, Activé ou Désactivé.
 - **Jouer en même temps** : mode « Budget VRAM » dans la page IA locale. Le budget s'ajuste tout seul
   si le modèle choisi en demande plus.
 - **Si l'agent tourne en rond** : quand il répète plusieurs fois la même action, le plugin le
   prévient, puis arrête le tour et vous demande comment continuer.
+
+## Mistral 5 avec le moteur Strata (Windows, NVIDIA)
+
+Le modèle « Mistral 5 Strata » est un choix de plus, à côté des autres profils Mistral 5. Il utilise
+[Strata](https://github.com/Niko1221/Strata) (licence MIT) à la place de llama.cpp. Le plugin
+télécharge le moteur et le modèle à la demande, vérifie leur empreinte et les garde dans son
+dossier : rien n'est installé dans Windows.
+
+- **Il faut** Windows, une carte NVIDIA RTX de 16 Go ou plus (24 Go conseillés), un pilote 580.65 ou
+  plus récent et 32 Go de RAM.
+- **Texte seulement** : il ne lit pas les images. Contexte de 64K.
+- **Mesuré le 25 décembre 2026** : 126 à 130 tok/s sur une RTX 4090, 111 à 120 avec la place laissée
+  à OBS (4 Gio de VRAM). Sur un portable RTX 5080 16 Go : 40 à 54 tok/s.
+- **RAM** : le plugin règle la part de Strata selon la RAM libre. S'il en reste trop peu, il refuse de
+  charger et demande de fermer des applications.
 
 ## Oh My Pi optimisé (économie de contexte)
 
@@ -164,10 +179,10 @@ ne servent plus.
 
 ## Autres moteurs suivis
 
-Le plugin tourne sur llama.cpp. On suit et on mesure quatre autres moteurs (Strata, PolyStrata,
+Le plugin tourne sur llama.cpp, sauf deux profils Mistral 5 (Ortaria et Strata). On suit et on mesure quatre moteurs (Strata, PolyStrata,
 Basalt, Maya) pour savoir si l'un d'eux mérite d'être proposé en option : compatibilité
 matérielle, mesures face à llama.cpp et prochains essais sont dans [MOTEURS.md](MOTEURS.md).
-Aucun n'est installé par le plugin.
+Seul Strata est proposé dans le plugin, pour Mistral 5.
 
 ## Mettre à jour, désinstaller
 
