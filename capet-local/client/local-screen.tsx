@@ -43,6 +43,13 @@ const gb = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} Go`;
 const ktok = (tokens: number) => `${Math.round(tokens / 1000)} K`;
 const pct = (p: Progress) => (p.total > 0 ? Math.floor((p.done / p.total) * 100) : 0);
 
+const EFFORT_LABELS: Record<string, string> = { low: "Faible", medium: "Moyen", high: "Élevé", xhigh: "Très élevé", max: "Maximum" };
+
+/** "4 K tokens en Faible, 8 K en Élevé, 24 K en Maximum": the limits the gateway applies to this model. */
+function reasoningCapsText(caps: { effort: string; tokens: number }[]): string {
+  return caps.map(({ effort, tokens }, i) => `${Math.round(tokens / 1024)} K${i === 0 ? " tokens" : ""} en ${EFFORT_LABELS[effort] ?? effort}`).join(", ");
+}
+
 function progressText(p: Progress | null): string | null {
   if (!p) return null;
   if (p.state === "running") return `${pct(p)} % — ${gb(p.done)} / ${gb(p.total)}`;
@@ -321,6 +328,8 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
             hint={
               dflashActive || (selected.features.dflash && (!selected.features.mtp || values.speculative === "dflash"))
                 ? `${draftLabel} accélère la génération (compatible avec la vision depuis llama.cpp b13494).`
+                : !selected.features.mtp
+                ? "Pas d'accélération pour ce modèle sur cette carte."
                 : "MTP : le modèle devine plusieurs mots d'un coup. Plus rapide, même qualité. En automatique, il reste coupé sur les cartes AMD, qu'il ralentit pour l'instant."
             }
             value={values.speculative}
@@ -456,8 +465,10 @@ export function LocalScreen({ theme, layout }: PluginScreenProps) {
           <SettingsSwitch
             label="Limiter la réflexion"
             hint={
-              values.reasoningLimit
-                ? "Le modèle réfléchit au plus ≈ 4 K tokens en Faible, 12 K en Moyen, 16 K en Élevé (8 K pour Qwen4), 32 K en Très élevé, puis passe à l'action. Évite d'attendre de longues minutes."
+              selected && !selected.reasoningCaps
+                ? `Sans effet sur ${selected.label} : son moteur ne sait pas limiter la réflexion.`
+                : values.reasoningLimit
+                ? `Le modèle réfléchit au plus ${selected?.reasoningCaps?.length ? `≈ ${reasoningCapsText(selected.reasoningCaps)}` : "un nombre de tokens fixé par niveau"}, puis passe à l'action. Évite d'attendre de longues minutes.`
                 : "Réflexion sans limite : parfois meilleure sur les problèmes très durs, mais peut durer de longues minutes en Très élevé."
             }
             value={values.reasoningLimit}
