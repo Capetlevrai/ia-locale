@@ -1,5 +1,5 @@
 // Handing over to llama.cpp, through the whole plugin.
-import { card, fakeModel, HOME, installFakeBasalt, log, order, pc, pluginBench } from "./helpers";
+import { card, fakeModel, HOME, installFakeBasalt, llamaFor, log, order, pc, pluginBench } from "./helpers";
 import { expect } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -82,6 +82,7 @@ on("programme refusé par Windows : llama.cpp prend le relais, avec le motif", a
 on("une autre carte prend la place entre le choix et le lancement : Basalt n'est pas lancé, llama.cpp sert", async () => {
   await new Promise((resolve) => setTimeout(resolve, 2100)); // The plugin keeps a reading 2 s.
   const older = card({ name: "NVIDIA GeForce RTX 3090", computeCap: 8.6, vramTotalMiB: 24576, vramFreeMiB: 24000 });
+  await llamaFor(older);
   let reads = 0;
   pc.onGpuRead = () => {
     if (++reads === 2) pc.gpu = older;
@@ -95,6 +96,7 @@ on("une autre carte prend la place entre le choix et le lancement : Basalt n'est
 }, 60_000);
 
 on("mémoire de Windows limitée pendant le repli : le motif du remplacement reste affiché", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 2100)); // The plugin keeps a reading 2 s.
   pc.vm = { limitMiB: 40000, usedMiB: 39000 };
   order({ freeMiB: 100 });
   expect(await (await ask()).text()).toContain("[DONE]");
