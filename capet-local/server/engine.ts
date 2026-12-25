@@ -2,7 +2,7 @@ import { execCommand, spawnProcess, terminateProcess } from "@getpaseo/plugin/se
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createWriteStream, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { constants as osConstants, cpus, freemem, setPriority } from "node:os";
+import { constants as osConstants, cpus, freemem, setPriority, totalmem } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { EngineStatus, GpuInfo, GpuVendor } from "../shared/rpc";
 import { streamerModeOf, type LocalSettings } from "../shared/settings";
@@ -10,6 +10,10 @@ import { streamerWanted } from "../shared/streamer";
 import { isRocm, type CatalogModel, type RuntimeVariant } from "./catalog";
 import { detectGpu, detectStreamingApp, portOwners, processGpuMemory, rocmCard, virtualMemory, vulkanCard } from "./hardware";
 import { ENGINE_PORT, IS_WINDOWS, paths } from "./paths";
+import {
+  dropStrataTokenizer, strataAppDir, strataEngineLog, strataEnginePid, strataEnv, strataFailure, strataRamKeepGib, strataRamProblem,
+  strataReserveMiB, writeStrataConfig,
+} from "./strata";
 import { ensureChatTemplate } from "./templates";
 
 export interface EnginePlan {
@@ -160,6 +164,7 @@ export function autoVisionOnCpu(
 /** Models of the reinforced streamer profile. */
 const STREAMER_MODELS = [
   "mistral5-nemochonk-95b-ortaria-24",
+  "mistral5-nemochonk-95b-strata-24",
   "muse-glimmer-1.5-30b-24",
   "muse-glimmer-1.5-30b-uncensored-24",
   "swift-qwen4-35b-a3b-24",
@@ -233,7 +238,7 @@ export function makePlan(
     streamerFiles: streamerActive && settings.streamerFiles,
     // Recording the graphs once cut the NVIDIA microphone effect in OBS, whose camera cutout also runs
     // on CUDA. OBS Enhanced is the same obs64.exe. Next to it they stay off even with the mode off.
-    cudaGraphs: settings.cudaGraphs && !streamerActive && !streamingApp && variant.startsWith("cuda-") && !isOrtaria(model),
+    cudaGraphs: settings.cudaGraphs && !streamerActive && !streamingApp && variant.startsWith("cuda-") && !isOrtaria(model) && !isStrata(model),
     glimmerReady: !glimmerCrashed && model.id in GLIMMER_UBATCH && existsSync(paths.glimmer4090) && existsSync(GLIMMER_EXE),
     ctx: streamer ? Math.min(ctx ?? 65536, 65536) : ctx,
     budgetMiB: settings.contextMode === "budget" && settings.vramBudgetGb > 0 ? Math.round(settings.vramBudgetGb * 1024) : null,
@@ -311,13 +316,14 @@ function denseOffload(model: CatalogModel, budgetMiB: number, vision: boolean, d
 /** Context that fits in a VRAM budget. An estimate: llama.cpp --fit decides at launch. */
 export function estimateCtx(model: CatalogModel, budgetMiB: number, vision: boolean, dflash: boolean): number {
   if (isOrtaria(model)) return model.ortaria?.ctx ?? 131072;
+  if (model.strata) return model.strata.ctx;
   if (denseOffload(model, budgetMiB, vision, dflash)) return denseOffloadCtxOf(model);
   return moeOffload(model, budgetMiB, vision, dflash) ? moeCtxOf(model) : gpuOnlyCtx(model, budgetMiB, vision, dflash);
 }
 
 /** Smallest budget that holds the model with the minimum context. */
 export function minBudgetMiB(model: CatalogModel, vision: boolean, dflash: boolean): number {
-  if (isOrtaria(model)) return 14 * 1024;
+  if (isOrtaria(model) || isStrata(model)) return 14 * 1024;
   if (model.denseOffload) return Math.max(10 * 1024, (model.minVramGb - 2) * 1024);
   if (model.moe) {
     const projector = vision && model.mmproj ? Math.ceil(model.mmproj.size / MIB) : 0;
@@ -328,6 +334,10 @@ export function minBudgetMiB(model: CatalogModel, vision: boolean, dflash: boole
 
 function isOrtaria(model: Pick<CatalogModel, "engine">): boolean {
   return model.engine === "ortaria";
+}
+
+function isStrata(model: Pick<CatalogModel, "engine">): boolean {
+  return model.engine === "strata";
 }
 
 /** Map a VRAM budget (MiB) to Ortaria's VRAM expert cache count at 128K context.
@@ -405,6 +415,28 @@ function buildOrtariaEnv(plan: EnginePlan, baseEnv?: NodeJS.ProcessEnv, fastPref
   return env;
 }
 
+/** Memory given to Strata for one launch. */
+interface StrataMemory {
+  reserveMiB: number;
+  ramKeepGib: number;
+  /** Card number of nvidia-smi, or null when the PC has only one. */
+  gpu: number | null;
+}
+
+function buildStrataArgs(plan: EnginePlan, memory: StrataMemory): string[] {
+  const { strata, main } = plan.model;
+  if (!strata) throw new Error(`${plan.model.label} n'a pas de réglage Strata`);
+  return writeStrataConfig({
+    python: plan.exe,
+    model: modelPath(main.localName),
+    draft: plan.speculative === "mtp" ? modelPath(strata.draft.localName) : null,
+    tokenizer: modelPath(strata.tokenizer.localName),
+    ctx: plan.ctx ?? strata.ctx,
+    reserveMiB: memory.reserveMiB,
+    gpu: memory.gpu,
+  }, ENGINE_PORT);
+}
+
 // Experimental, locally built sm_89 fork of llama.cpp by Ortaria (Glimmer-3090).
 const GLIMMER_EXE = join(paths.runtime, "glimmer-72a7e38-sm89", "llama-server.exe");
 /**
@@ -459,6 +491,7 @@ function glimmer4090(plan: EnginePlan, gpu: GpuInfo | null, freeMiB: number | nu
 /** Engine name shown to the user, for every screen. A new engine only needs its line here. */
 export function engineName(model: Pick<CatalogModel, "engine">, glimmer: boolean): string {
   if (isOrtaria(model) || glimmer) return "Ortaria";
+  if (isStrata(model)) return "Strata";
   return "llama.cpp";
 }
 
@@ -579,14 +612,22 @@ function pushLog(text: string): void {
   if (status.logTail.length > LOG_LINES) status.logTail.splice(0, status.logTail.length - LOG_LINES);
 }
 
+/** Process name in the messages, the file its output goes to, and the page that answers once it is ready. */
+function processOf(model: Pick<CatalogModel, "engine">): { name: string; log: string; health: string } {
+  if (isOrtaria(model)) return { name: "ds4-server", log: "ds4-server.log", health: "/v1/models" };
+  if (isStrata(model)) return { name: "Strata", log: "strata.log", health: "/health" };
+  return { name: "llama-server", log: "llama-server.log", health: "/health" };
+}
+
 /** `spawnError`: a process that never started has no exit code. */
-async function waitHealthy(proc: ChildProcess, timeoutMs: number, ortaria: boolean, spawnError: () => Error | null): Promise<void> {
+async function waitHealthy(proc: ChildProcess, timeoutMs: number, model: CatalogModel, spawnError: () => Error | null): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  const url = `http://127.0.0.1:${ENGINE_PORT}${ortaria ? "/v1/models" : "/health"}`;
+  const { name, health } = processOf(model);
+  const url = `http://127.0.0.1:${ENGINE_PORT}${health}`;
   while (Date.now() < deadline) {
     const failure = spawnError();
     if (failure) throw failure;
-    if (proc.exitCode !== null) throw new Error(`${ortaria ? "ds4-server" : "llama-server"} s'est arrêté (code ${proc.exitCode})`);
+    if (proc.exitCode !== null) throw new Error(`${name} s'est arrêté (code ${proc.exitCode})`);
     const healthy = await fetch(url).then((res) => res.ok, () => false); // Not listening yet.
     if (healthy) {
       // Another program on that port answers just as well. Owner unknown: trust the answer.
@@ -599,8 +640,12 @@ async function waitHealthy(proc: ChildProcess, timeoutMs: number, ortaria: boole
   throw new Error("Le modèle met trop de temps à charger");
 }
 
-async function readContext(ortaria = false): Promise<number | null> {
+async function readContext(ortaria = false, strata = false): Promise<number | null> {
   try {
+    if (strata) {
+      const res = await fetch(`http://127.0.0.1:${ENGINE_PORT}/health`);
+      return ((await res.json()) as { max_context?: number }).max_context || null;
+    }
     if (ortaria) {
       const res = await fetch(`http://127.0.0.1:${ENGINE_PORT}/v1/models`);
       const body = (await res.json()) as { data?: Array<{ context_length?: number }> };
@@ -618,6 +663,7 @@ async function readContext(ortaria = false): Promise<number | null> {
 const VM_SAFETY_MIB = 3072;
 /** VRAM given up on the automatic retry after a memory crash. */
 const RETRY_STEP_MIB = 2048;
+const MEMORY_ERROR = /mem_buffer != NULL|out of memory|cudaMalloc failed|failed to allocate|allocation failed|OutOf(Device|Host)Memory|OutOfMemory|Insufficient Memory/i;
 /** 0xC0000409: abort raised by GGML_ASSERT when a host allocation fails. */
 const MEMORY_EXIT_CODES = new Set([3221226505]);
 /**
@@ -747,7 +793,7 @@ async function lowerGpuPriority(pid: number): Promise<boolean> {
   const script = String.raw`$engineId = ${pid}
 $ErrorActionPreference = 'Stop'
 $engine = Get-Process -Id $engineId
-if ($engine.ProcessName -notin 'llama-server','ds4-server') {throw 'Unexpected process'}
+if ($engine.ProcessName -notin 'llama-server','ds4-server','strata-nemochonk') {throw 'Unexpected process'}
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -787,11 +833,22 @@ async function launch(
   lowPriority = false,
   glimmer: GlimmerLaunch | null = null,
   fastPrefill = false,
+  strata: StrataMemory | null = null,
 ): Promise<"ok" | "memory" | "error"> {
   const ortaria = isOrtaria(plan.model);
+  const processInfo = processOf(plan.model);
   const exe = glimmer ? GLIMMER_EXE : plan.exe;
-  const args = ortaria ? buildOrtariaArgs(plan, ortariaExpertsOverride) : [...buildArgs(plan, marginMiB, offload, glimmer), ...pin.args];
-  let spawnEnv = ortaria ? buildOrtariaEnv(plan, pin.env, fastPrefill) : glimmer ? {
+  let strataArgs: string[] = [];
+  try {
+    if (strata) strataArgs = buildStrataArgs(plan, strata);
+  } catch (error) {
+    // Its files could not be written (disk full, folder locked).
+    status.state = "error";
+    status.error = `Strata n'a pas pu être préparé : ${error instanceof Error ? error.message : String(error)}`;
+    return "error";
+  }
+  const args = strata ? strataArgs : ortaria ? buildOrtariaArgs(plan, ortariaExpertsOverride) : [...buildArgs(plan, marginMiB, offload, glimmer), ...pin.args];
+  let spawnEnv = strata ? strataEnv(ENGINE_KEY, strata.ramKeepGib) : ortaria ? buildOrtariaEnv(plan, pin.env, fastPrefill) : glimmer ? {
     ...pin.env, LLAMA_P11_L1: "1", LLAMA_P11_L2: "2", LLAMA_P11_L3: "0",
     LLAMA_P11_L5: "1", LLAMA_P11_FAST_TOPP: "1", LLAMA_P12_R: "0",
   } : pin.env;
@@ -805,26 +862,26 @@ async function launch(
         status.notice = "Mode streamer : experts à la demande sur SSD pour préserver la RAM. Première réponse plus lente.";
       }
     }
-    if (!ortaria && plan.variant.startsWith("cuda-")) {
+    if (!ortaria && !strata && plan.variant.startsWith("cuda-")) {
       args.push("--no-warmup");
     }
   }
-  if (!ortaria && !plan.cudaGraphs && plan.variant.startsWith("cuda-")) {
+  if (!ortaria && !strata && !plan.cudaGraphs && plan.variant.startsWith("cuda-")) {
     spawnEnv = { ...(spawnEnv ?? process.env), GGML_CUDA_DISABLE_GRAPHS: "1" };
   }
-  const logName = ortaria ? "ds4-server.log" : "llama-server.log";
+  const logName = processInfo.log;
   const log = createWriteStream(join(paths.logs, logName), { flags: "w" });
   // The key stays out of the log, which users send along with their questions.
   log.write(`"${exe}" ${args.join(" ")}\n`);
-  const pinned = Object.entries(spawnEnv ?? {}).filter(([name]) => /^(GGML_VK_|GGML_CUDA_DISABLE_GRAPHS$|CUDA_VISIBLE_DEVICES$|CUDA_DEVICE_ORDER$|HIP_VISIBLE_DEVICES$|DS4_)/.test(name));
+  const pinned = Object.entries(spawnEnv ?? {}).filter(([name]) => /^(GGML_VK_|GGML_CUDA_DISABLE_GRAPHS$|CUDA_VISIBLE_DEVICES$|CUDA_DEVICE_ORDER$|HIP_VISIBLE_DEVICES$|STRATA_RAM_KEEP_GIB$|DS4_)/.test(name));
   log.write(`${pinned.map(([name, value]) => `${name}=${value}`).join(" ")}\n\n`);
   sharedAfterLoadMiB = null;
   let proc: ChildProcess;
   let spawnError: Error | null = null;
-  const notStarted = (error: unknown) => new Error(`${ortaria ? "ds4-server" : "llama-server"} n'a pas pu démarrer : ${error instanceof Error ? error.message : String(error)}`);
+  const notStarted = (error: unknown) => new Error(`${processInfo.name} n'a pas pu démarrer : ${error instanceof Error ? error.message : String(error)}`);
   try {
-    proc = spawnProcess(exe, ortaria ? args : [...args, "--api-key", ENGINE_KEY], {
-      cwd: dirname(exe),
+    proc = spawnProcess(exe, ortaria || strata ? args : [...args, "--api-key", ENGINE_KEY], {
+      cwd: strata ? strataAppDir(exe) : dirname(exe),
       stdio: "pipe",
       windowsHide: true,
       env: spawnEnv,
@@ -858,13 +915,18 @@ async function launch(
       log.write(chunk);
       const text = chunk.toString("utf8");
       // CUDA, Vulkan (vk::Result), then Metal wording.
-      if (/mem_buffer != NULL|out of memory|cudaMalloc failed|failed to allocate|allocation failed|OutOf(Device|Host)Memory|OutOfMemory|Insufficient Memory/i.test(text)) memoryFailure = true;
+      if (MEMORY_ERROR.test(text)) memoryFailure = true;
       pushLog(text);
     });
   }
   proc.on("exit", (code) => {
     log.end();
     if (code !== null && MEMORY_EXIT_CODES.has(code)) memoryFailure = true;
+    if (strata) {
+      const engineLog = strataEngineLog();
+      if (MEMORY_ERROR.test(engineLog)) memoryFailure = true;
+      pushLog(engineLog.slice(-4000));
+    }
     if (code === DRIVER_CRASH_CODE && pin.crashKey) saveCalibration(pin.crashKey, 1);
     if (child !== proc) return;
     child = null;
@@ -878,20 +940,25 @@ async function launch(
     if (superseded()) return;
     if (status.state !== "stopped") {
       status.state = "error";
-      status.error = `${ortaria ? "ds4-server" : "llama-server"} s'est arrêté (code ${code}). Voir ${join(paths.logs, logName)}`;
+      status.error = `${processInfo.name} s'est arrêté (code ${code}). Voir ${join(paths.logs, logName)}`;
     }
   });
 
   try {
-    if (plan.streamer && proc.pid) {
-      const lowered = await lowerGpuPriority(proc.pid);
+    const lowerPriority = async () => {
+      if (!plan.streamer || !proc.pid) return;
+      const gpuPid = strata ? await strataEnginePid(proc.pid) : proc.pid;
+      const lowered = gpuPid !== null && (await lowerGpuPriority(gpuPid));
       if (child === proc && !superseded()) {
         log.write(lowered ? "WDDM priority below normal or idle\n" : "WDDM priority unavailable\n");
         if (!lowered) status.notice = "Mode streamer : priorité GPU indisponible. Priorité CPU réduite demandée.";
       }
-    }
-    await waitHealthy(proc, 15 * 60_000, ortaria, () => spawnError);
-    status.ctx = (await readContext(ortaria)) ?? plan.ctx ?? (ortaria ? (plan.model.ortaria?.ctx ?? 32768) : null);
+    };
+    // Strata: the process on the card is the launcher's child, there for sure once it answers.
+    if (!strata) await lowerPriority();
+    await waitHealthy(proc, 15 * 60_000, plan.model, () => spawnError);
+    if (strata) await lowerPriority();
+    status.ctx = (await readContext(ortaria, !!strata)) ?? plan.ctx ?? plan.model.strata?.ctx ?? (ortaria ? (plan.model.ortaria?.ctx ?? 32768) : null);
     const freeAfter = (await detectGpu())?.vramFreeMiB ?? null;
     status.vramUsedMiB = freeBefore !== null && freeAfter !== null ? freeBefore - freeAfter : null;
     if ((plan.variant === "vulkan" || isRocm(plan.variant)) && proc.pid) {
@@ -922,6 +989,8 @@ async function launch(
     if (!superseded()) {
       status.state = "error";
       status.error = error instanceof Error ? error.message : String(error);
+      const reason = strata && proc.exitCode !== null ? strataFailure() : null;
+      if (reason) status.error += ` : ${reason}. Voir ${join(paths.logs, logName)}`;
     }
     if (child === proc) {
       child = null;
@@ -1026,6 +1095,24 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
       ? (isOrtaria(plan.model) ? STREAMING_ORTARIA_MARGIN_MIB : STREAMING_AUTO_MARGIN_MIB)
       : (amdTight ? AMD_LINUX_FIT_MARGIN_MIB : 1024);
     let budgetMiB = plan.budgetMiB ?? (freeBefore !== null ? freeBefore - autoMarginMiB : null);
+    let strataRamKeep: number | null = null;
+    if (isStrata(plan.model)) {
+      // Strata counts from the whole card, and takes what the other programs use off by itself.
+      budgetMiB = plan.budgetMiB ?? (gpuInfo ? gpuInfo.vramTotalMiB - strataReserveMiB(streaming) : null);
+      const gib = 1024 ** 3;
+      // The engine just stopped may still be handing its RAM back.
+      for (let tries = 0; ; tries++) {
+        strataRamKeep = strataRamKeepGib(totalmem() / gib, freemem() / gib, streaming);
+        if (strataRamKeep !== null || tries === 3) break;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
+      if (strataRamKeep === null) {
+        status.state = "error";
+        status.error = strataRamProblem(freemem() / gib, streaming);
+        throw new Error(status.error);
+      }
+    }
     // Under live-streaming pressure, move dense-model vision projector to CPU automatically if GPU VRAM is tight,
     // and cap auto context to 64K so llama.cpp --fit never blows past the OBS headroom (e.g. 373K on Muse 1.5).
     if (streaming && !isOrtaria(plan.model)) {
@@ -1044,7 +1131,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
       }
     }
     if (streaming && !status.notice) {
-      status.notice = `${plan.streamingApp ? `${plan.streamingApp} détecté` : "Mode streamer"} : priorité réduite demandée. En mode auto, marge VRAM visée de ${isOrtaria(plan.model) ? "1,5" : "2,5"} Gio.`;
+      status.notice = `${plan.streamingApp ? `${plan.streamingApp} détecté` : "Mode streamer"} : priorité réduite demandée. En mode auto, marge VRAM visée de ${isStrata(plan.model) ? "4" : isOrtaria(plan.model) ? "1,5" : "2,5"} Gio.`;
     }
     const minMiB = minBudgetMiB(plan.model, visionOnGpu(plan), plan.speculative === "dflash");
 
@@ -1066,7 +1153,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     // Automatic context only: give back the VRAM --fit left unused last time on this GPU.
     // Disabled on Metal, Ortaria, and in streamer mode (so live headroom stays intact).
     const isMetal = plan.variant === "metal";
-    const calibrate = !isMetal && !isOrtaria(plan.model) && !streaming && plan.ctx === null && budgetMiB !== null && freeBefore !== null && !!gpuInfo;
+    const calibrate = !isMetal && !isOrtaria(plan.model) && !isStrata(plan.model) && !streaming && plan.ctx === null && budgetMiB !== null && freeBefore !== null && !!gpuInfo;
     const key = gpuInfo ? calibrationKey(plan, gpuInfo.name) : "";
     let adjustMiB = calibrate ? storedAdjust(key) : 0;
     let recalibrated = false;
@@ -1098,7 +1185,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     let glimmer = vmCapped ? null : glimmer4090(plan, gpuInfo, freeBefore);
     for (;;) {
       const marginMiB = budgetMiB !== null && freeBefore !== null ? Math.max(512, freeBefore - budgetMiB + fitUnaccounted - adjustMiB) : 1024;
-      const offload = !isMetal && plan.ctx === null && budgetMiB !== null &&
+      const offload = !isMetal && !isStrata(plan.model) && plan.ctx === null && budgetMiB !== null &&
         (moeOffload(plan.model, budgetMiB, visionOnGpu(plan), plan.speculative === "dflash") ||
           denseOffload(plan.model, budgetMiB, visionOnGpu(plan), plan.speculative === "dflash"));
       if (offload && !status.notice) {
@@ -1128,6 +1215,11 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         streaming,
         glimmer,
         fastPrefill,
+        strataRamKeep !== null ? {
+          reserveMiB: gpuInfo && budgetMiB !== null ? Math.max(0, gpuInfo.vramTotalMiB - budgetMiB) : strataReserveMiB(streaming),
+          ramKeepGib: strataRamKeep,
+          gpu: gpuInfo && gpuInfo.cards > 1 && gpuInfo.index >= 0 ? gpuInfo.index : null,
+        } : null,
       );
       if (superseded()) {
         // The next load resets the status and stops whatever this one left running.
@@ -1199,6 +1291,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         status.error = null;
         continue;
       }
+      if (isStrata(plan.model)) dropStrataTokenizer();
       if (outcome === "memory") {
         status.error = "Pas assez de mémoire pour charger ce modèle. Ferme quelques applications, redémarre l'ordinateur, ou choisis un modèle plus petit.";
       }

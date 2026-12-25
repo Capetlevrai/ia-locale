@@ -22,7 +22,7 @@ import {
 } from "./shared/rpc";
 import { localSettings, LocalSettingsSchema, streamerModeOf, type Backend, type LocalSettings } from "./shared/settings";
 import { streamerStatus, streamerWanted, toggledMode, type StreamerStatus } from "./shared/streamer";
-import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ORTARIA_RUNTIME, ROCM, RUNTIME, type CatalogModel, type HfFile, type RuntimeVariant } from "./server/catalog";
+import { findModel, isRocm, MCPS, MODELS, OMP_BASE_TOKENS, ORTARIA_RUNTIME, ROCM, RUNTIME, STRATA_RUNTIME, type CatalogModel, type HfFile, type RuntimeVariant } from "./server/catalog";
 import { cancelJob, diskFree, diskSpaceProblem, hfUrl, isRunning, jobProgress, startJob } from "./server/download";
 import { cancelMtpPatch, isMtpPatchRunning, mtpPatchProgress, probeMtpState, startMtpPatchJob } from "./server/mtp-graft";
 import * as engine from "./server/engine";
@@ -32,7 +32,10 @@ import { detectGpu, detectStreamingApp, findOmp, hasNpx, lastStreamingApp, ompVe
 import { PAGE_CHECK } from "./server/page-check";
 import { LOCAL_MODEL_ID, OMP_CLOUD_KEYS, OMP_CONFIG, writeOmpConfig } from "./server/omp";
 import { GATEWAY_PORT, paths, PROVIDER_ID } from "./server/paths";
-import { findServerExe, installOrtariaRuntime, installRuntime, ortariaRuntimeDownload, runtimeDownload, runtimeLabel } from "./server/runtime";
+import {
+  findServerExe, installOrtariaRuntime, installRuntime, installStrataRuntime, ortariaRuntimeDownload, runtimeDownload, runtimeLabel,
+  STRATA_JOB_KEY, strataRuntimeDownload,
+} from "./server/runtime";
 import { saveSettings } from "./server/settings-file";
 import { latestRelease } from "./server/update";
 import { VERSION } from "./shared/version";
@@ -126,6 +129,13 @@ export default function contribute(server: PluginServerContext) {
     return capOk && driverOk;
   }
 
+  /** Strata's CUDA 13 engine: Windows x64, RTX 20 to 50 (its own architecture list), driver R580 or later. */
+  function strataEligible(card: GpuInfo | null, ramGb: number): boolean {
+    if (process.platform !== "win32" || process.arch !== "x64" || card?.vendor !== "nvidia") return false;
+    if (Math.round(card.vramTotalMiB / 1024) < 16 || ramGb < 30) return false;
+    return [7.5, 8, 8.6, 8.9, 12].includes(card.computeCap) && (card.driverMajor ?? 0) >= 580;
+  }
+
   /** Unified model download (RPC + /capet/ admin): installs & verifies Ortaria runtime BEFORE fetching 45.7 GB GGUF. */
   async function startModelDownload(model: CatalogModel, part: "model" | "dflash" | "mtp" = "model"): Promise<{ ok: boolean; message?: string; files?: string[] }> {
     if (part === "mtp") {
@@ -141,6 +151,9 @@ export default function contribute(server: PluginServerContext) {
       if (!ortariaEligible(card, ramGb)) {
         return { ok: false, message: `${model.label} demande Windows x64, une carte NVIDIA 24 Go et au moins 32 Go de RAM.` };
       }
+    }
+    if (model.engine === "strata" && !strataEligible(await gpu(), ramGb)) {
+      return { ok: false, message: `${model.label} demande Windows x64, une carte NVIDIA RTX d'au moins 16 Go (pilote 580.65 ou plus récent) et 32 Go de RAM.` };
     }
     const files = part === "dflash" ? (model.dflash ? [model.dflash] : []) : modelFiles(model);
     if (files.length === 0) return { ok: false, message: "Rien à télécharger" };
@@ -165,6 +178,11 @@ export default function contribute(server: PluginServerContext) {
         return { ok: true, files: [ORTARIA_RUNTIME.asset, ...files.map((f) => f.localName)] };
       }
     }
+    if (model.engine === "strata" && !findServerExe("cuda-13.5", model.runtimeTag, "strata")) {
+      // The archives are small next to the weights: they come first, so a refused engine costs no long download.
+      void installStrataRuntime().then(launchModelJob).catch(() => {});
+      return { ok: true, files: [STRATA_RUNTIME.launcher.asset, STRATA_RUNTIME.engine.asset, ...files.map((f) => f.localName)] };
+    }
     launchModelJob();
     return { ok: true, files: files.map((f) => f.localName) };
   }
@@ -175,6 +193,10 @@ export default function contribute(server: PluginServerContext) {
     const selected = findModel(values.modelId);
     if (selected?.engine === "ortaria") {
       await installOrtariaRuntime();
+      return await runtimeVariant(card);
+    }
+    if (selected?.engine === "strata") {
+      await installStrataRuntime();
       return await runtimeVariant(card);
     }
     const wanted = await runtimeVariant(card);
@@ -211,14 +233,14 @@ export default function contribute(server: PluginServerContext) {
   }
 
   function modelFiles(model: CatalogModel): HfFile[] {
-    return [model.main, model.ple, model.mmproj, model.lora, model.dflash?.defaultOn ? model.dflash : undefined]
+    return [model.main, model.ple, model.mmproj, model.lora, model.dflash?.defaultOn ? model.dflash : undefined, model.strata?.draft, model.strata?.tokenizer]
       .filter((file): file is HfFile => !!file);
   }
 
   /** Ortaria v1 users already have the 45.7 GB GGUF without the optional v2 vision projector:
    *  keep the model runnable in text-only mode until they download the vision file. */
   function requiredModelFiles(model: CatalogModel): HfFile[] {
-    return [model.main, model.ple, model.engine === "ortaria" ? undefined : model.mmproj, model.lora, model.dflash?.defaultOn ? model.dflash : undefined]
+    return [model.main, model.ple, model.engine === "ortaria" ? undefined : model.mmproj, model.lora, model.dflash?.defaultOn ? model.dflash : undefined, model.strata?.draft, model.strata?.tokenizer]
       .filter((file): file is HfFile => !!file);
   }
 
@@ -253,6 +275,10 @@ export default function contribute(server: PluginServerContext) {
     const projector = model.mmproj?.localName;
     const stillNeeded = !!projector && MODELS.some((other) => other.mmproj?.localName === projector && otherActive(other));
     if (projector && !stillNeeded) names.push(projector);
+    for (const own of [model.strata?.draft.localName, model.strata?.tokenizer.localName]) {
+      const shared = MODELS.some((other) => [other.strata?.draft.localName, other.strata?.tokenizer.localName].includes(own) && otherActive(other));
+      if (own && !shared) names.push(own);
+    }
     return names.flatMap((name) => [engine.modelPath(name), `${engine.modelPath(name)}.part`]).filter((file) => existsSync(file));
   }
 
@@ -337,6 +363,8 @@ export default function contribute(server: PluginServerContext) {
       throw new Error(
         model.engine === "ortaria"
           ? `Ce modèle demande le moteur Ortaria ds4-server dans ${paths.runtime}\\${model.runtimeTag ?? ORTARIA_RUNTIME.dirName} (ou CAPET_ORTARIA_BIN).`
+          : model.engine === "strata"
+            ? "Le moteur Strata n'est pas installé : relance le téléchargement du modèle dans IA locale."
           : model.runtimeTag
             ? `Ce modèle demande un moteur llama.cpp ${model.runtimeTag} dans ${paths.runtime}`
             : "Le moteur llama.cpp n'est pas installé",
@@ -649,9 +677,10 @@ export default function contribute(server: PluginServerContext) {
       const selected = findModel(values.modelId);
       const variant = await installEngines(card);
       const isOrt = selected?.engine === "ortaria";
+      const isStrata = selected?.engine === "strata";
       return {
         installed: !!findServerExe(variant, selected?.runtimeTag, selected?.engine ?? "llama"),
-        download: isOrt ? ortariaRuntimeDownload() : runtimeDownload(),
+        download: isOrt ? ortariaRuntimeDownload() : isStrata ? strataRuntimeDownload() : runtimeDownload(),
       };
     }
     if (method === "POST" && path === "streamer") {
@@ -1035,6 +1064,7 @@ export default function contribute(server: PluginServerContext) {
       // Ortaria Turbo is shown only on eligible Windows x64 NVIDIA >= 24 GB VRAM / >= 32 GB RAM PCs
       // (or if already selected/installed), so unsupported hardware never downloads 45.7 GB needlessly.
       if (m.engine === "ortaria" && !ortariaEligible(card, ramGb) && values.modelId !== m.id && !modelInstalled(m)) return false;
+      if (m.engine === "strata" && !strataEligible(card, ramGb) && values.modelId !== m.id && !modelInstalled(m)) return false;
       return true;
     });
     const fitsRecommended = (m: CatalogModel) => vramGb >= m.recommendedVramGb && ramOk(m) && appleUnifiedFits(m);
@@ -1089,9 +1119,9 @@ export default function contribute(server: PluginServerContext) {
         installed: runtimeInstalled,
         // Installed: reflects the selected model's required engine cleanly.
         label: runtimeLabel(activeVariant, activeTag, activeEngine, !!selected && activeEngine === "llama" && selectedEngineName !== engine.engineName(selected, false)),
-        sizeMb: activeEngine === "ortaria" ? ORTARIA_RUNTIME.sizeMb : RUNTIME.downloadMb(wanted),
-        download: activeEngine === "ortaria" ? ortariaRuntimeDownload() : runtimeDownload(),
-        rocm: activeEngine === "ortaria" ? null : ((family) => (family === null ? null : ROCM.isDefault(family) ? ("default" as const) : ("option" as const)))(card ? ROCM.familyFor(card) : null),
+        sizeMb: activeEngine === "ortaria" ? ORTARIA_RUNTIME.sizeMb : activeEngine === "strata" ? STRATA_RUNTIME.sizeMb : RUNTIME.downloadMb(wanted),
+        download: activeEngine === "ortaria" ? ortariaRuntimeDownload() : activeEngine === "strata" ? strataRuntimeDownload() : runtimeDownload(),
+        rocm: activeEngine !== "llama" ? null : ((family) => (family === null ? null : ROCM.isDefault(family) ? ("default" as const) : ("option" as const)))(card ? ROCM.familyFor(card) : null),
       },
       omp: { installed: !!ompInfo.command, version: ompInfo.version },
       node: npx,
@@ -1128,6 +1158,10 @@ export default function contribute(server: PluginServerContext) {
             if (modelJob?.state === "running") return modelJob;
             if (m.engine === "ortaria") {
               const rtJob = ortariaRuntimeDownload();
+              if (rtJob && (rtJob.state === "running" || rtJob.state === "error")) return rtJob;
+            }
+            if (m.engine === "strata") {
+              const rtJob = strataRuntimeDownload();
               if (rtJob && (rtJob.state === "running" || rtJob.state === "error")) return rtJob;
             }
             return modelJob;
@@ -1221,6 +1255,7 @@ export default function contribute(server: PluginServerContext) {
     cancelJob(`dflash:${modelId}`);
     cancelMtpPatch(`mtp:${modelId}`);
     if (findModel(modelId)?.engine === "ortaria") cancelJob("runtime-ortaria");
+    if (findModel(modelId)?.engine === "strata") cancelJob(STRATA_JOB_KEY);
     return { ok: true };
   });
 

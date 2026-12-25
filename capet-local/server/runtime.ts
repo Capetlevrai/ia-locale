@@ -2,15 +2,26 @@ import { execCommand } from "@getpaseo/plugin/server";
 import { createHash } from "node:crypto";
 import { chmodSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { isRocm, ORTARIA_RUNTIME, ROCM, RUNTIME, type RuntimeVariant } from "./catalog";
-import { jobProgress, startJob } from "./download";
+import { isRocm, ORTARIA_RUNTIME, ROCM, RUNTIME, STRATA_RUNTIME, type CatalogModel, type RuntimeVariant } from "./catalog";
+import { isRunning, jobProgress, startJob } from "./download";
 import { EXE, IS_MAC, IS_WINDOWS, paths } from "./paths";
 
 const JOB_KEY = "runtime";
 const ORTARIA_JOB_KEY = "runtime-ortaria";
+export const STRATA_JOB_KEY = "runtime-strata";
 const SERVER = `llama-server${EXE}`;
 const ORTARIA_SERVER = `ds4-server${EXE}`;
 const ORTARIA_REQUIRED_FILES = [ORTARIA_SERVER, "cublas64_13.dll", "cublasLt64_13.dll", join("assets", "hotlist.txt")];
+/** The launcher in `app`, the engine it starts in `engine`: both archives are flat. */
+const STRATA_LAUNCHER = join("app", "python", "python.exe");
+export const STRATA_ENGINE_EXE = "strata-nemochonk.exe";
+const STRATA_REQUIRED_FILES = [
+  STRATA_LAUNCHER,
+  join("app", "serve", "server.py"),
+  join("engine", STRATA_ENGINE_EXE),
+  join("engine", "cublas64_13.dll"),
+  join("engine", "cublasLt64_13.dll"),
+];
 const WINDOWS_TAR = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
 
 /** Where the engine of this variant is published. */
@@ -22,9 +33,10 @@ function runtimeDir(variant: RuntimeVariant): string {
   return join(paths.runtime, `${source(variant).tag}-${variant}`);
 }
 
-export function runtimeLabel(variant: RuntimeVariant, preferredTag?: string, engineType?: "llama" | "ortaria", glimmer = false): string {
+export function runtimeLabel(variant: RuntimeVariant, preferredTag?: string, engineType?: CatalogModel["engine"], glimmer = false): string {
   if (glimmer) return `Ortaria Glimmer (${variant.toUpperCase()})`;
   if (engineType === "ortaria") return `Ortaria ds4-server (${preferredTag ?? variant.toUpperCase()})`;
+  if (engineType === "strata") return `Strata ${STRATA_RUNTIME.dirName.replace("strata-", "")} (CUDA)`;
   if (preferredTag) return `llama.cpp ${preferredTag} (${variant.toUpperCase()})`;
   if (isRocm(variant)) return `llama.cpp ROCm ${ROCM.tag} (AMD)`;
   return `llama.cpp ${RUNTIME.tag} (${variant.toUpperCase()})`;
@@ -39,9 +51,17 @@ function hasOrtariaBundle(dir: string): boolean {
   return ORTARIA_REQUIRED_FILES.every((rel) => existsSync(join(dir, rel)));
 }
 
-/** Path to llama-server (or ds4-server for Ortaria) for this GPU, or null when not installed.
+function hasStrataBundle(dir: string): boolean {
+  return STRATA_REQUIRED_FILES.every((rel) => existsSync(join(dir, rel)));
+}
+
+/** Path to llama-server (or ds4-server for Ortaria, the launcher's Python for Strata) for this GPU, or null when not installed.
  *  When `preferredTag` is set (e.g. "ortaria-win-v1" or "pr35028"), looks in `paths.runtime`. */
-export function findServerExe(variant: RuntimeVariant, preferredTag?: string, engineType: "llama" | "ortaria" = "llama"): string | null {
+export function findServerExe(variant: RuntimeVariant, preferredTag?: string, engineType: CatalogModel["engine"] = "llama"): string | null {
+  if (engineType === "strata") {
+    const dir = join(paths.runtime, preferredTag ?? STRATA_RUNTIME.dirName);
+    return hasStrataBundle(dir) ? join(dir, STRATA_LAUNCHER) : null;
+  }
   if (engineType === "ortaria") {
     const override = process.env.CAPET_ORTARIA_BIN?.trim();
     if (override && existsSync(override)) return override;
@@ -74,6 +94,10 @@ export function runtimeDownload() {
 
 export function ortariaRuntimeDownload() {
   return jobProgress(ORTARIA_JOB_KEY);
+}
+
+export function strataRuntimeDownload() {
+  return jobProgress(STRATA_JOB_KEY);
 }
 
 function sha256File(filePath: string): Promise<string> {
@@ -125,6 +149,56 @@ export async function installOrtariaRuntime(): Promise<void> {
   const progress = jobProgress(ORTARIA_JOB_KEY);
   if (progress?.state !== "done" || !hasOrtariaBundle(dir)) {
     throw new Error(progress?.error ?? "L'installation du moteur Ortaria Turbo a échoué.");
+  }
+}
+
+/** Strata: launcher and engine, each checked, unpacked side by side in a folder of their own. */
+export async function installStrataRuntime(): Promise<void> {
+  if (!IS_WINDOWS || process.arch !== "x64") {
+    throw new Error("Le moteur Strata est uniquement proposé sous Windows x64 avec une carte NVIDIA.");
+  }
+  const dir = join(paths.runtime, STRATA_RUNTIME.dirName);
+  if (hasStrataBundle(dir)) return;
+
+  const staging = join(paths.runtime, "_download_strata");
+  mkdirSync(staging, { recursive: true });
+  const { launcher, engine } = STRATA_RUNTIME;
+  const archives = [{ ...launcher, folder: "app" }, { ...engine, folder: "engine" }].map((archive) => ({
+    ...archive,
+    url: `https://github.com/${STRATA_RUNTIME.repo}/releases/download/${STRATA_RUNTIME.tag}/${archive.asset}`,
+    dest: join(staging, archive.asset),
+  }));
+  // startJob skips existing destinations: verify any leftover archive before reusing it. Not while
+  // the job runs: it may be unpacking them.
+  if (!isRunning(STRATA_JOB_KEY)) {
+    for (const { dest, sha256 } of archives) {
+      if (existsSync(dest) && (await sha256File(dest).catch(() => "")) !== sha256) rmSync(dest, { force: true });
+    }
+  }
+  await startJob(
+    STRATA_JOB_KEY,
+    "Moteur Strata (CUDA)",
+    archives.map(({ url, dest, size, sha256 }) => ({ url, dest, size, sha256 })),
+    async () => {
+      const tmpDir = `${dir}.tmp`;
+      rmSync(tmpDir, { recursive: true, force: true });
+      for (const { dest, folder } of archives) {
+        mkdirSync(join(tmpDir, folder), { recursive: true });
+        await execCommand(WINDOWS_TAR, ["-xf", dest, "-C", join(tmpDir, folder)], { timeout: 600_000 });
+      }
+      if (!hasStrataBundle(tmpDir)) {
+        rmSync(tmpDir, { recursive: true, force: true });
+        throw new Error("Archive Strata incomplète (lanceur, moteur ou cuBLAS 13 manquant).");
+      }
+      rmSync(dir, { recursive: true, force: true });
+      renameSync(tmpDir, dir);
+      rmSync(staging, { recursive: true, force: true });
+    },
+  );
+
+  const progress = strataRuntimeDownload();
+  if (progress?.state !== "done" || !hasStrataBundle(dir)) {
+    throw new Error(progress?.error ?? "L'installation du moteur Strata a échoué.");
   }
 }
 
@@ -200,7 +274,7 @@ export async function installRuntime(variant: RuntimeVariant): Promise<void> {
     // An engine of another llama.cpp version is never used again: about 1 GB each. One still
     // running (Windows locks its files) stays until the next engine install.
     for (const entry of readdirSync(paths.runtime)) {
-      if (entry.startsWith(`${RUNTIME.tag}-`) || entry.startsWith(`${ROCM.tag}-`) || entry.startsWith("pr35028-") || entry.startsWith("ortaria-") || entry === "_download_ortaria") continue;
+      if (entry.startsWith(`${RUNTIME.tag}-`) || entry.startsWith(`${ROCM.tag}-`) || entry.startsWith("pr35028-") || entry.startsWith("ortaria-") || entry === "_download_ortaria" || entry.startsWith("strata-") || entry === "_download_strata") continue;
       try {
         rmSync(join(paths.runtime, entry), { recursive: true, force: true });
       } catch {

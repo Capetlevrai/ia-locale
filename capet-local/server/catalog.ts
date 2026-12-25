@@ -252,13 +252,19 @@ export interface CatalogModel {
   chatTemplateFile?: string;
   /** Optional custom runtime folder prefix in paths.runtime (e.g. "pr35028" or "ortaria-win-sm89"). */
   runtimeTag?: string;
-  /** Inference engine backend (defaults to "llama" for llama-server; "ortaria" for ds4-server). */
-  engine?: "llama" | "ortaria";
+  /** Inference engine backend (defaults to "llama" for llama-server; "ortaria" for ds4-server; "strata" for Strata). */
+  engine?: "llama" | "ortaria" | "strata";
   /** Ortaria (ds4-server) specific launch tuning for hybrid VRAM/RAM MoE streaming. */
   ortaria?: {
     cacheExperts: number;
     ctx: number;
     mtpDraft: number;
+  };
+  /** Strata: context, and the files it needs beside the weights (`mtp` turns the draft on). */
+  strata?: {
+    ctx: number;
+    draft: HfFile;
+    tokenizer: HfFile;
   };
   sampling: { temp: number; topP: number; topK: number; minP: number };
   /** OMP model "compat" block for this family. */
@@ -296,6 +302,72 @@ export const ORTARIA_RUNTIME = {
   sizeMb: 438,
   sha256: "d3d1c231c3fd66195b9a61eadffdc0dcb8da23bbf84b6cab5b236d6e70f6128f",
 } as const;
+
+/**
+ * Strata (MIT): a launcher that carries its own Python, and the NemoChonk engine it drives. Both
+ * archives come from the project's release; sizes and checksums from its SHA256SUMS.txt.
+ * 0.1.94 at least: 0.1.93 refuses the IQ2_XXS weights (GGUF type 19).
+ */
+export const STRATA_RUNTIME = {
+  repo: "Niko1221/Strata",
+  tag: "v0.2.42",
+  dirName: "strata-0.1.94",
+  sizeMb: 607,
+  launcher: {
+    asset: "strata-control-0.1.94-windows-x86_64.zip",
+    size: 65528637,
+    sha256: "2563b53eba1749e26c483614ba6e139c57328044668b54806899ec9eb6886bcd",
+  },
+  engine: {
+    asset: "strata-nemochonk-0.1.94-windows-x86_64-cuda-cuda13.tar.gz",
+    size: 571017172,
+    sha256: "d063eaedc110ff1a94cb747ab23d5127b38ce0fc15f1589c32b767372286c785",
+  },
+} as const;
+
+/** GSQ-RCO weights Strata can serve, smallest last. */
+const STRATA_MISTRAL_FILES = {
+  IQ3_S: { size: 39965122144, sha256: "39f1a2f2c07d827973a198e65a7ede995d5e137cf6562e0012c11c0c21276409" },
+  IQ3_XXS: { size: 37009231456, sha256: "2cf406d8e2e4d1ac09012c77a5e47a0933ff91d2a80b174dffa053b067285276" },
+  IQ2_S: { size: 34051706464, sha256: "b069ce9b8cccaf8d7fd03c632e9558d175b5d6b530da5990813cab950755816d" },
+  IQ2_XS: { size: 31086095968, sha256: "4ad38de37c7f537aa6ee4d23699a890f2b1fd05d9c91f53325353e8ebc15997a" },
+  IQ2_XXS: { size: 28141301344, sha256: "b989bc6f1353aae89e4678e8c46031fb3d699c4a245674e8d875a4c1f46b7906" },
+} as const;
+
+/** The compression of the Strata profile: change this word, nothing else. */
+const STRATA_MISTRAL_QUANT: keyof typeof STRATA_MISTRAL_FILES = "IQ2_XXS";
+
+/**
+ * Strata tells the builds apart by their file name: `localName` keeps the original one.
+ * The revision Strata 0.1.94 pins (113bcf61) is gone from Hugging Face; this one has the same files.
+ */
+const STRATA_MISTRAL_MAIN: HfFile = {
+  repo: "ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF",
+  file: `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-${STRATA_MISTRAL_QUANT}.gguf`,
+  revision: "e91443894077fb5c48c426c242fe05e277bf9137",
+  ...STRATA_MISTRAL_FILES[STRATA_MISTRAL_QUANT],
+  localName: `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-${STRATA_MISTRAL_QUANT}.gguf`,
+};
+
+const STRATA_MISTRAL_COMPANIONS = {
+  repo: "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata",
+  revision: "d3b310494081437ae27c6617e733d733ce43a098",
+};
+/** DMTP5 draft, same for every compression. Pinned by Strata (nemochonk_family.py), checked on Hugging Face. */
+const STRATA_MISTRAL_DRAFT: HfFile = {
+  ...STRATA_MISTRAL_COMPANIONS,
+  file: "NemoChonk-Nano-95B-A7B-DMTP5.strata",
+  size: 1075544064,
+  sha256: "af6e03223b72cf7533fee38bd378751f35c94bb081b6051ea75d68ab227aa86a",
+  localName: "NemoChonk-Nano-95B-A7B-DMTP5.strata",
+};
+const STRATA_MISTRAL_TOKENIZER: HfFile = {
+  ...STRATA_MISTRAL_COMPANIONS,
+  file: "tokenizer/tokenizer.json",
+  size: 22176222,
+  sha256: "d1a79d6979bfe8037c6ef5cb42812ce9e0740261cdcdcd3e42e6e0d7d81547e3",
+  localName: "NemoChonk-Nano-95B-A7B-tokenizer.json",
+};
 
 export const RUNTIME = {
   /**
@@ -809,6 +881,30 @@ export const MODELS: CatalogModel[] = [
     minVramGb: 20,
     minRamGb: 28,
     kvKiBPerToken: 6,
+    sampling: MISTRAL5_SAMPLING,
+    ompCompat: MISTRAL5_COMPAT,
+    reasoningEfforts: ["low", "high", "max"],
+  },
+  {
+    id: "mistral5-nemochonk-95b-strata-24",
+    label: "Mistral 5 Strata — 24 Go (32 Go RAM)",
+    technical: `Strata · Mistral 5 NemoChonk-Nano 95B-A7B (MoE + brouillon DMTP5) · GSQ-RCO ${STRATA_MISTRAL_QUANT}`,
+    description:
+      "Mistral 5 très compressé, servi par le moteur Strata (téléchargé en 1 clic). Contexte 64K, texte seulement. Windows et carte NVIDIA ; 32 Go de RAM.",
+    // Measured 2026-12-25, Strata 0.1.94, IQ2_XXS + DMTP5, 64K, Windows, 32 GB of RAM:
+    // RTX 4090: 126-130 tok/s with 1536 MiB of VRAM reserved, 111-120 with 4096 (next to OBS), ~23 s to load.
+    // RTX 5080 Laptop 16 GB: 40-54 tok/s. IQ2_S on the RTX 4090: 64-100 tok/s.
+    main: STRATA_MISTRAL_MAIN,
+    engine: "strata",
+    runtimeTag: STRATA_RUNTIME.dirName,
+    strata: { ctx: 65536, draft: STRATA_MISTRAL_DRAFT, tokenizer: STRATA_MISTRAL_TOKENIZER },
+    mtp: true,
+    moe: true,
+    moeCtx: 65536,
+    recommendedVramGb: 24,
+    minVramGb: 16,
+    minRamGb: 30,
+    kvKiBPerToken: 10,
     sampling: MISTRAL5_SAMPLING,
     ompCompat: MISTRAL5_COMPAT,
     reasoningEfforts: ["low", "high", "max"],

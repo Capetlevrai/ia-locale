@@ -43,8 +43,8 @@ export interface GatewayHooks {
   efforts(): string[] | null;
   /** Key the engine demands on its own port, so nothing but the gateway can use it. */
   engineKey(): string;
-  /** Active inference backend ("llama" by default, "ortaria" for ds4-server). */
-  engine?: () => "llama" | "ortaria";
+  /** Active inference backend ("llama" by default, "ortaria" for ds4-server, "strata" for Strata). */
+  engine?: () => "llama" | "ortaria" | "strata";
   /** Local control API under /capet/ for scripted tests (127.0.0.1 only). */
   admin(method: string, path: string, body: unknown): Promise<unknown>;
 }
@@ -253,6 +253,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
   note(req, requested, modelId);
 
   const isOrtaria = hooks.engine?.() === "ortaria";
+  const isStrata = hooks.engine?.() === "strata";
   let payload = body;
   let isCompletion = false;
   if (json) {
@@ -276,10 +277,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, hooks: GatewayH
       }
       if (Array.isArray(json.messages)) fitReasoningEffort(json, hooks.efforts());
       if (Array.isArray(json.messages) && isOrtaria) inlineOrtariaAssistantToolCalls(json);
-      if (Array.isArray(json.messages) && !isOrtaria) await capReasoning(json, hooks);
+      if (Array.isArray(json.messages) && !isOrtaria) await capReasoning(json, hooks, isStrata);
       isCompletion = Array.isArray(json.messages);
       // Running timings on every streamed chunk: feeds the live tok/s counter (llama.cpp only).
-      if (isCompletion && json.stream === true && !isOrtaria) json.timings_per_token = true;
+      if (isCompletion && json.stream === true && !isOrtaria && !isStrata) json.timings_per_token = true;
       payload = Buffer.from(JSON.stringify(json));
     } catch (error) {
       release();
@@ -657,12 +658,14 @@ function fitReasoningEffort(json: Record<string, unknown>, allowed: string[] | n
 }
 
 /** Reasoning budget is enforced by llama.cpp per request; the message lets the model close its thinking cleanly. */
-async function capReasoning(json: Record<string, unknown>, hooks: GatewayHooks): Promise<void> {
+async function capReasoning(json: Record<string, unknown>, hooks: GatewayHooks, isStrata: boolean): Promise<void> {
   const kwargs = json.chat_template_kwargs as { reasoning_effort?: unknown } | undefined;
   const effort = kwargs?.reasoning_effort ?? json.reasoning_effort;
   const budget = await hooks.reasoningBudget(typeof effort === "string" ? effort : null);
   if (budget === null) return;
   json.reasoning_budget_tokens = budget;
+  // Strata takes the same field and closes the thinking with words of its own.
+  if (isStrata) return;
   json.reasoning_budget_message =
     "Time is up for thinking. Stop planning and act now: answer or call the next tool with what you have.";
   const tags = hooks.reasoningTags?.();
