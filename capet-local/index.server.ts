@@ -556,30 +556,48 @@ export default function contribute(server: PluginServerContext) {
   engine.onStrataLost((of) => {
     const again = Date.now() - strataLostAt < STRATA_RELOAD_MS;
     strataLostAt = Date.now();
+    const before = stops;
+    const asked = loads;
+    // Another load was waiting for the end of the answer: it is the one the user wants.
+    const waiting = reload?.of === of && !reload.streamerOnly ? reload : null;
+    if (waiting) {
+      reload = null;
+      void waiting.replan()
+        .then(async (next) => {
+          await engineOwned();
+          if (loads !== asked || stops !== before) return waiting.settled?.();
+          runLoad(next, waiting);
+        })
+        .catch((error: unknown) => {
+          if (loads === asked && stops === before) engine.engineStatus().error = error instanceof Error ? error.message : String(error);
+          waiting.settled?.();
+        });
+      return;
+    }
     if (again) {
       strataBlocked = `${engine.engineStatus().error} Il s'est arrêté deux fois de suite : ferme quelques applications, puis relance le modèle avec « Appliquer ».`;
       engine.engineStatus().error = strataBlocked;
       return;
     }
     // Loaded once more, with the RAM and the VRAM free now.
-    const before = stops;
-    const asked = loads;
     const overrides = testOverrides.get(of);
     const replan = () => plan(overrides, of.model.id);
-    let started = 0;
+    let expected = asked;
     const recover = async () => {
       const next = await replan();
       await engineOwned();
-      if (loads !== asked) return;
-      started = 1;
-      const served = await startNow(next, replan, before);
+      // A newer choice wins. The same load, already asked for by an agent, is joined.
+      if (loads !== asked && engine.planInUse(next) === next) return;
+      const load = startNow(next, replan, before);
+      expected = loads;
+      const served = await load;
       // A test run stays out of the agents' config here too.
       if (!overrides) await syncAgentConfig(served);
     };
     void recover()
       .catch((error: unknown) => {
         // Stopped, or replaced by another load: nothing to hold back.
-        if (stops !== before || loads !== asked + started || engine.engineStatus().state !== "error") return;
+        if (stops !== before || loads !== expected || engine.engineStatus().state !== "error") return;
         strataBlocked = error instanceof Error ? error.message : String(error);
         engine.engineStatus().error = strataBlocked;
       });
@@ -595,7 +613,15 @@ export default function contribute(server: PluginServerContext) {
   async function startNow(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>, before = stops): Promise<engine.EnginePlan> {
     assertActive();
     if (stops !== before) throw new Error(CANCELED);
-    const mine = ++loads;
+    const inUse = engine.planInUse(next);
+    if (inUse === next) loads++;
+    else {
+      // Same launch, asked for again: the latest request says whether its settings are saved.
+      const overrides = testOverrides.get(next);
+      if (overrides) testOverrides.set(inUse, overrides);
+      else testOverrides.delete(inUse);
+    }
+    const mine = loads;
     // This load replaces the engine: whatever waited for that one is void.
     if (!engine.isServing(next)) dropReload();
     try {
@@ -968,7 +994,12 @@ export default function contribute(server: PluginServerContext) {
     loadedModel: () => (engine.isReady() ? (engine.currentPlan()?.model.id ?? null) : null),
     onActivity: () => (lastActivity = Date.now()),
     onIdle() {
-      if (!reloadQueued()) return dropReload();
+      if (!reloadQueued()) {
+        // Strata just died and is being cleared away: onStrataLost starts the waiting load.
+        const of = engine.currentPlan();
+        if (reload && reload.of === of && of.model.engine === "strata" && engine.engineStatus().state === "error") return;
+        return dropReload();
+      }
       void tryReload().then((problem) => {
         if (problem) engine.engineStatus().notice = `Rechargement impossible : ${problem}`;
       });

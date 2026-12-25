@@ -1125,6 +1125,12 @@ export function isServing(plan: EnginePlan): boolean {
   return isReady() && requestedKey === planKey(plan);
 }
 
+/** The plan object that carries this load: the one already loaded or loading when it is the same launch, else `plan`. */
+export function planInUse(plan: EnginePlan): EnginePlan {
+  if (isServing(plan) && current) return current;
+  return starting && startingPlan && planKey(startingPlan) === planKey(plan) ? startingPlan : plan;
+}
+
 /**
  * `plan` asks again for the reinforced profile the loaded engine had to give up: while the VRAM is
  * still too short for it, loading again would only end in the same fallback. Then `plan` takes
@@ -1451,14 +1457,15 @@ export function isReady(): boolean {
   return status.state === "ready" && child !== null && starting === null;
 }
 
-/** Strata's engines still running from our runtime folder. Only called while its launcher is stopped. */
+/** Strata's engines of our runtime folder whose launcher is gone (its number may be another program's since). */
 async function stopStrataOrphans(): Promise<void> {
   if (!IS_WINDOWS) return;
   const root = `${paths.runtime}\\`.replaceAll("'", "''");
   const script =
     `Get-CimInstance Win32_Process -Filter "Name='strata-nemochonk.exe'" | ` +
     `Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${root}', [StringComparison]::OrdinalIgnoreCase) } | ` +
-    "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }";
+    "ForEach-Object { $launcher = Get-CimInstance Win32_Process -Filter \"ProcessId=$($_.ParentProcessId)\"; " +
+    "if (-not $launcher -or $launcher.CreationDate -gt $_.CreationDate) { Stop-Process -Id $_.ProcessId -Force } }";
   await execCommand("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 15_000 }).catch(() => {});
 }
 

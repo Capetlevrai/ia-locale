@@ -62,13 +62,13 @@ function Native([scriptblock]$block) {
 function Find-Paseo {
   # Default per-user install, else wherever the uninstall entry says (custom folder).
   $cmd = Join-Path $env:LOCALAPPDATA "Programs\Paseo\resources\bin\paseo.cmd"
-  if (Test-Path $cmd) { return $cmd }
+  if (Test-Path -LiteralPath $cmd) { return $cmd }
   $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
     Where-Object { $_.DisplayName -like "Paseo*" -and $_.DisplayIcon } | Select-Object -First 1
   # InstallLocation stays empty for custom folders; DisplayIcon is "<dir>\Paseo.exe,0".
   if ($entry) {
     $cmd = Join-Path (Split-Path ($entry.DisplayIcon -replace ',\d+$', '').Trim('"')) "resources\bin\paseo.cmd"
-    if (Test-Path $cmd) { return $cmd }
+    if (Test-Path -LiteralPath $cmd) { return $cmd }
   }
   return $null
 }
@@ -86,7 +86,7 @@ function Wait-Gateway([int]$seconds) {
 }
 function Gb($bytes) { "{0:N1}" -f ($bytes / 1GB) }
 function Get-BunVersion([string]$exe) {
-  if (-not $exe -or -not (Test-Path $exe -PathType Leaf)) { return $null }
+  if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { return $null }
   $raw = (Native { & $exe --version }).Trim()
   if ($raw -match '^(\d+\.\d+\.\d+)') { return [version]$matches[1] }
   return $null
@@ -106,7 +106,7 @@ function Find-Bun {
   $seen = @{}
   foreach ($c in $candidates) {
     try {
-      if (-not $c -or -not (Test-Path $c -PathType Leaf)) { continue }
+      if (-not $c -or -not (Test-Path -LiteralPath $c -PathType Leaf)) { continue }
       $full = [IO.Path]::GetFullPath($c)
     } catch { continue }
     $key = $full.ToLowerInvariant()
@@ -142,7 +142,7 @@ function Install-Bun([string]$destBin) {
   $zipPath = Join-Path $env:TEMP "$zipName.zip"
   Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
   & curl.exe -L --fail --retry 5 --retry-all-errors --retry-delay 5 --progress-bar -o $zipPath $url
-  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $zipPath)) {
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $zipPath)) {
     try {
       Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -TimeoutSec 300
     } catch {
@@ -206,10 +206,10 @@ $paseoVersion = (Native { & $paseo --version }).Trim()
 Ok "Paseo $paseoVersion"
 # A fresh Paseo has no configuration and no running service until its first-time setup.
 $config = Join-Path $env:USERPROFILE ".paseo\config.json"
-if (-not (Test-Path $config)) {
+if (-not (Test-Path -LiteralPath $config)) {
   Write-Host "  Première configuration de Paseo..."
   Native { & $paseo onboard --relay --voice disable --timeout 300 } | Out-Null
-  if (-not (Test-Path $config)) { Fail "La première configuration de Paseo a échoué (paseo onboard)." }
+  if (-not (Test-Path -LiteralPath $config)) { Fail "La première configuration de Paseo a échoué (paseo onboard)." }
   Ok "Service Paseo configuré et démarré (accès depuis le téléphone activé)"
 } else {
   # Already running: returns at once. Stopped: starts in the background and waits until ready.
@@ -261,7 +261,7 @@ if ($cards.Count -gt 0) {
   Ok "$gpuName, $([math]::Round($vramGb)) Go de VRAM (moteur Vulkan)"
   if ($cards.Count -gt 1) { Ok "$($cards.Count) cartes détectées : l'IA locale utilisera seulement la $gpuName" }
   Warn "Cartes AMD et Intel : prise en charge expérimentale. Les cartes NVIDIA restent les plus rapides."
-  if (-not (Test-Path (Join-Path $env:WINDIR "System32\vulkan-1.dll"))) {
+  if (-not (Test-Path -LiteralPath (Join-Path $env:WINDIR "System32\vulkan-1.dll"))) {
     Fail "Le pilote de ta carte ne fournit pas Vulkan. Mets-le à jour (AMD Software Adrenalin, ou pilote Intel Arc) puis relance l'installation."
   }
 }
@@ -322,9 +322,9 @@ $defaultHome = Join-Path $env:LOCALAPPDATA "CapetLocal"
 $pointer = Join-Path $defaultHome "home.txt"
 if (-not $DataDir) {
   # Keep a folder chosen by a previous install; otherwise C: if it has room for models.
-  if (Test-Path $pointer) {
-    $DataDir = (Get-Content -Raw $pointer).Trim([char]0xFEFF, " ", "`r", "`n")
-  } elseif ((Test-Path (Join-Path $defaultHome "models")) -or (Test-Path (Join-Path $defaultHome "runtime"))) {
+  if (Test-Path -LiteralPath $pointer) {
+    $DataDir = (Get-Content -Raw -LiteralPath $pointer).Trim([char]0xFEFF, " ", "`r", "`n")
+  } elseif ((Test-Path -LiteralPath (Join-Path $defaultHome "models")) -or (Test-Path -LiteralPath (Join-Path $defaultHome "runtime"))) {
     # Already installed here: stay, even when C: has since filled up. Moving to another
     # drive would download the engine and 10-33 GB of models again.
     $DataDir = $defaultHome
@@ -339,7 +339,7 @@ New-Item -ItemType Directory -Force $DataDir, $defaultHome | Out-Null
 # The plugin reads this pointer to find its data folder (engine, models, logs).
 if ($DataDir -ne $defaultHome) {
   [IO.File]::WriteAllText($pointer, $DataDir, (New-Object Text.UTF8Encoding $false))
-} elseif (Test-Path $pointer) {
+} elseif (Test-Path -LiteralPath $pointer) {
   Remove-Item -LiteralPath $pointer
 }
 
@@ -378,14 +378,14 @@ Ok "Bun $bunVersion"
 $agentDir = Join-Path $DataDir "agent"
 $cli = Join-Path $agentDir "node_modules\@oh-my-pi\pi-coding-agent\dist\cli.js"
 # A working Oh My Pi prints "omp/<version>"; anything else (crash, cut download) means reinstall.
-$current = if (Test-Path $cli) { (Native { & $bun $cli --version }).Trim() } else { "" }
+$current = if (Test-Path -LiteralPath $cli) { (Native { & $bun $cli --version }).Trim() } else { "" }
 if ($current -notmatch "^omp/$([regex]::Escape($OmpVersion))") {
   Write-Host "  Installation d'Oh My Pi $OmpVersion..."
   if (Test-Path -LiteralPath $agentDir) { Remove-Item -Recurse -Force -LiteralPath $agentDir }
   New-Item -ItemType Directory -Force $agentDir | Out-Null
   [IO.File]::WriteAllText((Join-Path $agentDir "package.json"), '{ "name": "capet-local-agent", "private": true }', (New-Object Text.UTF8Encoding $false))
   Native { & $bun add "@oh-my-pi/pi-coding-agent@$OmpVersion" --cwd $agentDir } | Out-Null
-  $current = if (Test-Path $cli) { (Native { & $bun $cli --version }).Trim() } else { "" }
+  $current = if (Test-Path -LiteralPath $cli) { (Native { & $bun $cli --version }).Trim() } else { "" }
   if ($current -notmatch "^omp/") { Fail "Oh My Pi ne démarre pas après installation : $current" }
 }
 Ok "Oh My Pi $($current -replace '^omp/', '')"
@@ -408,7 +408,7 @@ if (Have "npx") {
 # --- 6. Plugin --------------------------------------------------------------
 Step 6 "Plugin IA locale"
 $source = Join-Path $PSScriptRoot $PluginId
-if (-not (Test-Path (Join-Path $source "paseo-plugin.json"))) { Fail "Dossier du plugin introuvable : $source" }
+if (-not (Test-Path -LiteralPath (Join-Path $source "paseo-plugin.json"))) { Fail "Dossier du plugin introuvable : $source" }
 $drive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$([IO.Path]::GetPathRoot($DataDir).TrimEnd('\'))'"
 Ok ("Moteur et modèles dans {0} ({1} Go libres)" -f $DataDir, (Gb $drive.FreeSpace))
 if ($drive.FreeSpace -lt 38GB) { Warn "Moins de 38 Go libres sur ce disque : un modèle pèse de 11 à 33 Go (avec table Engram sur SSD)." }
@@ -421,13 +421,13 @@ Ok "Plugin copié dans $target"
 # The uninstaller stays on the PC, next to the data pointer (this folder always exists).
 foreach ($name in "uninstall.ps1", "Desinstaller.cmd") {
   $from = Join-Path $PSScriptRoot $name
-  if (Test-Path $from) { Copy-Item $from (Join-Path $defaultHome $name) -Force }
+  if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from (Join-Path $defaultHome $name) -Force }
 }
 
 # Third-party plugins only load with "pluginsEnabled": true (no CLI flag for it).
-$raw = Get-Content -Raw -Encoding UTF8 $config
+$raw = Get-Content -Raw -Encoding UTF8 -LiteralPath $config
 if ($raw -notmatch '"pluginsEnabled"\s*:\s*true') {
-  Copy-Item $config "$config.capet-install-$(Get-Date -Format yyyyMMdd-HHmmss).bak"
+  Copy-Item -LiteralPath $config "$config.capet-install-$(Get-Date -Format yyyyMMdd-HHmmss).bak"
   $json = $raw | ConvertFrom-Json
   $json | Add-Member -NotePropertyName pluginsEnabled -NotePropertyValue $true -Force
   [IO.File]::WriteAllText($config, ($json | ConvertTo-Json -Depth 50), (New-Object Text.UTF8Encoding $false))
@@ -453,7 +453,7 @@ Native { & $paseo daemon stop } | Out-Null
 # Agents saved by older versions name a model id that no longer exists: point them at the one
 # entry of 0.3.3 (the service is stopped, so its files can be edited).
 $helper = Join-Path $PSScriptRoot "install-helper.mjs"
-if (Test-Path $helper) {
+if (Test-Path -LiteralPath $helper) {
   $migrated = (Native { & $bun $helper migrate-agents (Join-Path $env:USERPROFILE ".paseo") }).Trim()
   if ($migrated) { Write-Host $migrated }
 }
@@ -477,7 +477,7 @@ if ($NoModel) {
 
   $settings = Join-Path $env:USERPROFILE ".paseo\plugin-settings\$PluginId\local.json"
   $chosen = $null
-  if (Test-Path $settings) { try { $chosen = (Get-Content -Raw -Encoding UTF8 $settings | ConvertFrom-Json).values.modelId } catch {} }
+  if (Test-Path -LiteralPath $settings) { try { $chosen = (Get-Content -Raw -Encoding UTF8 -LiteralPath $settings | ConvertFrom-Json).values.modelId } catch {} }
   $model = $status.models | Where-Object { $_.id -eq $chosen } | Select-Object -First 1
   if (-not $model) { $model = $status.models | Where-Object { $_.tier -eq "recommended" } | Select-Object -First 1 }
   if (-not $model) {
@@ -562,7 +562,7 @@ if ($NoModel) {
 
     # The plugin only gets a Paseo client once the app opens: register the agent here.
     $entry = Invoke-RestMethod "$Gateway/capet/provider" -TimeoutSec 30
-    $json = Get-Content -Raw -Encoding UTF8 $config | ConvertFrom-Json
+    $json = Get-Content -Raw -Encoding UTF8 -LiteralPath $config | ConvertFrom-Json
     if (-not $json.agents) { $json | Add-Member -NotePropertyName agents -NotePropertyValue ([pscustomobject]@{}) -Force }
     if (-not $json.agents.providers) { $json.agents | Add-Member -NotePropertyName providers -NotePropertyValue ([pscustomobject]@{}) -Force }
     $json.agents.providers | Add-Member -NotePropertyName $entry.id -NotePropertyValue $entry.entry -Force
@@ -581,6 +581,6 @@ if (-not $Unattended) {
   $app = Join-Path (Split-Path (Split-Path (Split-Path $paseo))) "Paseo.exe"
   # Through Explorer: started from here, Paseo inherits this console and prints its logs
   # under "Terminé" (seen on a reinstall), which reads like a failure.
-  if (Test-Path $app) { Start-Process explorer.exe -ArgumentList "`"$app`"" }
+  if (Test-Path -LiteralPath $app) { Start-Process explorer.exe -ArgumentList "`"$app`"" }
   Write-Host "`nAppuie sur Entrée pour fermer."; [void](Read-Host)
 }
