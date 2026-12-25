@@ -85,10 +85,12 @@ $settings = Join-Path $env:USERPROFILE ".paseo\plugin-settings\$PluginId"
 if (Test-Path $settings) { Remove-Item -Recurse -Force $settings }
 if ($paseo) { Native { & $paseo reload } | Out-Null }
 
-# 3. A llama-server of ours still running (Paseo closed while a model was loaded).
+# 3. An engine of ours still running (Paseo closed while a model was loaded). Strata: its launcher
+#    (python.exe) and its engine. Only programs started from our runtime folder, never another Python.
 $runtime = Join-Path $dataDir "runtime"
-Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" -ErrorAction SilentlyContinue |
-  Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($runtime, [StringComparison]::OrdinalIgnoreCase) } |
+$engines = "llama-server.exe", "ds4-server.exe", "python.exe", "strata-nemochonk.exe"
+Get-CimInstance Win32_Process -Filter (($engines | ForEach-Object { "Name='$_'" }) -join " OR ") -ErrorAction SilentlyContinue |
+  Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$($runtime.TrimEnd('\'))\", [StringComparison]::OrdinalIgnoreCase) } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 # Local agents still open in Paseo: each is a Bun process running Oh My Pi from our folder,
 # and it keeps the agent's files open (the omp folder would stay behind).
