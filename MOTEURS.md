@@ -276,7 +276,8 @@ Basalt n'est réessayé qu'au prochain démarrage de Paseo.
   atteindre Basalt : elle finit alors le plus souvent en erreur, et la suivante va à llama.cpp.
 - **La carte ou le pilote ne convient plus** : les paquets déjà téléchargés ne sont plus
   proposés, on peut seulement les supprimer. Si l'un d'eux était choisi, le meilleur modèle
-  llama.cpp déjà présent répond à sa place.
+  llama.cpp déjà présent répond à sa place. Avec un pilote antérieur à 580, c'est le llama.cpp
+  CUDA 13.5 habituel, comme sans Basalt : si lui non plus ne démarre pas, mets le pilote à jour.
 - **Paseo s'est arrêté brutalement** : au démarrage suivant, un Basalt resté ouvert est arrêté
   avant tout chargement. S'il résiste, aucun modèle n'est chargé et le message le dit.
 

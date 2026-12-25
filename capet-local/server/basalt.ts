@@ -116,8 +116,9 @@ export function basaltSteps(
   const all = [...steps.values()];
   const fitting = free === null ? all : all.filter((step) => stepNeedsMiB(model, step) <= free + (step.reserveMiB <= TIGHT_RESERVE_MIB ? DOUBT_MIB.tight : DOUBT_MIB.roomy));
   if (fitting.length === 0) return [all.reduce((a, b) => (stepNeedsMiB(model, b) < stepNeedsMiB(model, a) ? b : a))];
-  // One too many: drop the one before last, the closest to its neighbour. The last is the likeliest to load.
-  return fitting.length > MAX_TRIES ? [...fitting.slice(0, MAX_TRIES - 1), fitting[fitting.length - 1]] : fitting;
+  // Too many: keep the best ones and the last three (48K and 32K with DFlash-2, then without it).
+  // What goes in between needs less than a step our sum, always too high, already accepts.
+  return fitting.length > MAX_TRIES ? [...fitting.slice(0, MAX_TRIES - 3), ...fitting.slice(-3)] : fitting;
 }
 
 // --- plan and launch -------------------------------------------------------
@@ -342,12 +343,13 @@ const STAND_INS = ["muse-glimmer-1.5-30b-24", "muse-glimmer-1.5-30b-16"];
 
 /**
  * The model that will really serve when `model` is asked for: itself, or, when Basalt can't,
- * the llama.cpp Muse Glimmer already on this PC, with the reason. Throws, with what to
- * download, when there is none. Any other model comes back untouched.
+ * the llama.cpp Muse Glimmer already on this PC, with the reason. `fits` is the plan's own
+ * check, with the VRAM budget of the settings. Throws, with what to download, when there is
+ * none. Any other model comes back untouched.
  */
 export function servingModel(
   model: CatalogModel,
-  o: { card: GpuInfo | null; exe: string | null; models: CatalogModel[]; usable(m: CatalogModel): boolean; ramGb: number; eligible?: boolean },
+  o: { card: GpuInfo | null; exe: string | null; models: CatalogModel[]; usable(m: CatalogModel): boolean; fits?(m: CatalogModel): boolean; ramGb: number; eligible?: boolean },
 ): { model: CatalogModel; notice?: string } {
   if (!isBasalt(model)) return { model };
   const failed = basaltFailed(model.id);
@@ -359,15 +361,15 @@ export function servingModel(
   const vramGb = o.card ? Math.round(o.card.vramTotalMiB / 1024) : 0;
   // Failed: the same model on the other engine. Never possible on this card: whatever serves here, best first.
   const others = eligible ? [] : o.models.filter((m) => (m.engine ?? "llama") === "llama" && !m.appleOnly && !STAND_INS.includes(m.id));
-  const fitting = [...STAND_INS.map((id) => o.models.find((m) => m.id === id)), ...others]
+  const onThisPc = [...STAND_INS.map((id) => o.models.find((m) => m.id === id)), ...others]
     .filter((m): m is CatalogModel => !!m && vramGb >= m.minVramGb && o.ramGb >= (m.minRamGb ?? 0));
+  const fitting = onThisPc.filter((m) => o.fits?.(m) ?? true);
   const again = failed ? " Basalt sera réessayé au prochain démarrage de Paseo." : o.exe || !eligible ? "" : " Pour l'installer : « Moteur d'IA », dans IA locale.";
   const standIn = fitting.find(o.usable);
   if (standIn) return { model: standIn, notice: `${why} « ${standIn.label} » (llama.cpp) sert à la place.${again}` };
   const wanted = fitting[0];
-  throw new Error(
-    `${why} ${wanted ? `Installe « ${wanted.label} » et le moteur llama.cpp dans IA locale : ils prendront le relais.` : "Aucun modèle llama.cpp équivalent ne tient sur ce PC : choisis-en un autre dans IA locale."}${again}`,
-  );
+  const none = `Aucun modèle llama.cpp équivalent ne tient ${onThisPc.length > 0 ? "dans ton budget de VRAM : augmente-le ou choisis" : "sur ce PC : choisis"}-en un autre dans IA locale.`;
+  throw new Error(`${why} ${wanted ? `Installe « ${wanted.label} » et le moteur llama.cpp dans IA locale : ils prendront le relais.` : none}${again}`);
 }
 
 // --- loading ---------------------------------------------------------------
@@ -514,6 +516,7 @@ interface Tracked {
 
 let tracked: Tracked | null = null;
 
+const TRACE_KEPT = "Basalt est arrêté, mais Windows a refusé d'effacer sa trace (state.json, dans le dossier de données d'IA locale) : aucun autre modèle n'est chargé. Réessaie dans un instant.";
 const VRAM_HELD = "Basalt est arrêté, mais Windows n'a pas encore rendu sa mémoire de la carte : aucun autre modèle n'est chargé. Réessaie dans un instant, ou redémarre le PC.";
 
 export function trackBasalt(proc: ChildProcess, baselineMiB: number | null, run: BasaltRun | null = null): void {
@@ -699,7 +702,8 @@ function takeDown(mine: Tracked): Promise<void> {
     const { proc } = mine;
     if (mine.watch) clearInterval(mine.watch);
     mine.problem = null;
-    const ours = (await killTree(mine.tree, basaltDir())) ?? new Set(mine.tree);
+    const listed = await killTree(mine.tree, basaltDir());
+    const ours = listed ?? new Set(mine.tree);
     // Nothing found that way (PowerShell blocked): the SDK stops the tree from its root.
     if (!gone(proc)) {
       await terminateProcess(proc).catch(() => {});
@@ -709,17 +713,22 @@ function takeDown(mine: Tracked): Promise<void> {
     await until(() => ![...ours].some(alive), 2000);
     const left = [...ours].filter(alive);
     if (left.length > 0) {
-      mine.problem = `Basalt n'a pas pu être arrêté en entier (processus ${left.join(", ")}) et occupe encore la carte : aucun autre modèle n'est chargé. Termine-le dans le Gestionnaire des tâches ou redémarre le PC, puis réessaie.`;
+      mine.problem = listed
+        ? `Basalt n'a pas pu être arrêté en entier (processus ${left.join(", ")}) et occupe encore la carte : aucun autre modèle n'est chargé. Termine-le dans le Gestionnaire des tâches ou redémarre le PC, puis réessaie.`
+        : "Windows ne permet pas de vérifier que Basalt est arrêté en entier : aucun autre modèle n'est chargé. Réessaie dans un instant, ou redémarre le PC.";
     } else if (!(await vramBack(mine.baselineMiB, mine.tree))) {
       mine.problem = VRAM_HELD;
+    } else if (tracked === mine && !(await forgetTree())) {
+      mine.problem = TRACE_KEPT;
     }
-    if (mine.problem === null) {
-      if (tracked === mine) forgetTree();
-      return;
-    }
+    if (mine.problem === null) return;
     mine.stopping = null;
     if (mine.run) Object.assign(mine.run.status, { state: "error", error: mine.problem });
-  })();
+  })().catch((error: Error) => {
+    // Kept as it is, this failure would answer every later load.
+    mine.stopping = null;
+    mine.problem = `Basalt n'a pas pu être arrêté : ${error.message}`;
+  });
   return mine.stopping;
 }
 
@@ -775,9 +784,22 @@ function recordedTree(): number[] {
   }
 }
 
-/** Stopped for good: the next start of Paseo has nothing to look for. */
-function forgetTree(): void {
-  if (recordedTree().length > 0) rmSync(paths.state, { force: true });
+/**
+ * Stopped for good: the next start of Paseo has nothing to look for. False when Windows won't
+ * delete the file (an antivirus reading it, usually for a moment): the next load tries again.
+ */
+async function forgetTree(): Promise<boolean> {
+  for (let i = 0; i < 5; i++) {
+    if (i > 0) await pause(200);
+    if (recordedTree().length === 0) return true;
+    try {
+      rmSync(paths.state, { force: true });
+      return true;
+    } catch {
+      // Again.
+    }
+  }
+  return false;
 }
 
 /** The first look at what the plugin before this one left. Null until the gateway is ours. */
@@ -792,7 +814,7 @@ let orphans: number[] = [];
  */
 export function killBasaltOrphan(): Promise<void> {
   orphans = recordedTree();
-  looked = clearOrphans().then(() => {});
+  looked = clearOrphans().then(() => {}, () => {});
   return looked;
 }
 
@@ -804,17 +826,18 @@ async function clearOrphans(): Promise<string | null> {
   if (ours) {
     left = [...ours].filter(alive);
   } else {
-    // No list of folders: a name is enough to hold a load back, not to stop anything.
+    // No list of folders: a name is enough to hold a load back, not to stop anything, nor to have it stopped.
     const named = await Promise.all(orphans.filter(alive).map(async (pid) => ((await namedLikeBasalt(pid)) ? [pid] : [])));
     left = named.flat();
   }
   orphans = [...new Set([...orphans, ...(ours ?? [])])];
   if (left.length > 0) {
+    if (!ours) return "Windows ne permet pas de vérifier si Basalt, lancé avant le redémarrage de Paseo, tourne encore : aucun modèle n'est chargé. Réessaie dans un instant, ou redémarre le PC.";
     return `Basalt, lancé avant le redémarrage de Paseo, tourne encore (processus ${left.join(", ")}) et occupe la carte : aucun modèle n'est chargé. Termine-le dans le Gestionnaire des tâches ou redémarre le PC, puis réessaie.`;
   }
   if (!(await released(orphans))) return VRAM_HELD;
+  if (!(await forgetTree())) return TRACE_KEPT;
   orphans = [];
-  forgetTree();
   return null;
 }
 

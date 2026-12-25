@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const { basalt, engine, llama, loaded, on, plan, running } = await engineBench();
+const { basalt, engine, llama, loaded, on, plan, running, treeNoted } = await engineBench();
 const state = join(HOME, "state.json");
 
 /** Basalt as an earlier plugin left it: launcher and first Python dead, server and engine alive. */
@@ -56,7 +56,10 @@ on("liste des processus bloquée : un nom suffit pour attendre, jamais pour tuer
   const left = await leftover();
   pc.blind = true;
   await engine.killOrphan();
-  await expect(engine.start(plan({}, llama))).rejects.toThrow(/redémarrage de Paseo/);
+  const refusal: string = await engine.start(plan({}, llama)).then(() => "", (error: Error) => error.message);
+  expect(refusal).toMatch(/redémarrage de Paseo/);
+  // Nothing proves these numbers are Basalt's: none is given to stop by hand.
+  expect(refusal).not.toMatch(/Gestionnaire|processus|\d/);
   expect(left.every(alive)).toBe(true);
   // A number Windows gave to another program since: neither killed nor in the way.
   const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
@@ -83,6 +86,39 @@ on("processus finis, mémoire encore retenue : refusé à chaque essai, jusqu'à
   await engine.start(plan({}, llama));
   expect(engine.isReady()).toBe(true);
 }, 60_000);
+
+/** Another program reading a file: Windows won't delete it until it is done. */
+async function hold(file: string): Promise<() => Promise<void>> {
+  const reader = spawn("powershell.exe", ["-NoProfile", "-Command", "$f = [IO.File]::Open($env:HELD_FILE, 'Open', 'Read', 'Read'); 'ok'; Start-Sleep 60"], { env: { ...process.env, HELD_FILE: file }, stdio: ["ignore", "pipe", "ignore"] });
+  let ready = false;
+  reader.stdout.once("data", () => (ready = true));
+  await until(() => ready);
+  return async () => {
+    reader.kill();
+    await until(() => reader.exitCode !== null || reader.signalCode !== null);
+  };
+}
+
+on("trace que Windows refuse d'effacer : ce chargement est refusé, le suivant réussit", async () => {
+  await engine.start(plan());
+  await treeNoted();
+  let release = await hold(state);
+  await expect(engine.start(plan({}, llama))).rejects.toThrow(/refusé d'effacer sa trace/);
+  expect(running()).toEqual([]);
+  await release();
+  await engine.start(plan({}, llama));
+  expect(engine.isReady()).toBe(true);
+  await engine.stop();
+  // The same for what an earlier plugin left.
+  order({});
+  await leftover();
+  release = await hold(state);
+  await engine.killOrphan();
+  await expect(engine.start(plan({}, llama))).rejects.toThrow(/refusé d'effacer sa trace/);
+  await release();
+  await engine.start(plan({}, llama));
+  expect(engine.isReady()).toBe(true);
+}, 90_000);
 
 on("sans trace de Basalt : aucune recherche, aucun délai", async () => {
   await engine.start(plan({}, llama));

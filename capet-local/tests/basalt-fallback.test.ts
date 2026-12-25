@@ -1,10 +1,12 @@
 // Handing over to llama.cpp, through the whole plugin.
-import { fakeModel, HOME, installFakeBasalt, log, order, pluginBench } from "./helpers";
+import { card, fakeModel, HOME, installFakeBasalt, log, order, pc, pluginBench } from "./helpers";
 import { expect } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { findModel } from "../server/catalog";
+import { LocalSettingsSchema } from "../shared/settings";
 
-const { ask, gateway, llama, on, status, tried } = await pluginBench();
+const { ask, gateway, llama, on, pack, settings, status, tried } = await pluginBench();
 
 on("Basalt ne charge pas : un seul repli, après la fin de Basalt, puis plus aucun essai", async () => {
   order({ freeMiB: 100 });
@@ -36,6 +38,28 @@ on("rien pour le remplacer : dit quoi installer, sans boucle", async () => {
     expect(tried().length).toBe(4);
   } finally {
     fakeModel(llama.main.localName);
+  }
+}, 60_000);
+
+on("RTX 5090, budget de 15 Go : Muse 24 Go n'y tient pas, Muse 16 Go prend le relais", async () => {
+  const big = findModel("muse-glimmer-1.5-30b-24")!;
+  const saved = settings.values;
+  fakeModel(big.main.localName);
+  pc.gpu = card({ name: "NVIDIA GeForce RTX 5090", vramTotalMiB: 32607, vramFreeMiB: 31000 });
+  await new Promise((resolve) => setTimeout(resolve, 2100)); // The plugin keeps a reading 2 s.
+  try {
+    settings.values = LocalSettingsSchema.parse({ modelId: pack.id, contextMode: "budget", vramBudgetGb: 15 });
+    order({ freeMiB: 100 });
+    expect(await (await ask()).text()).toContain("[DONE]");
+    expect(tried().length).toBeGreaterThan(0);
+    expect((await status()).engine).toMatchObject({ state: "ready", modelId: llama.id });
+    // Without that budget, the 24 GB one comes first.
+    settings.values = LocalSettingsSchema.parse({ modelId: pack.id });
+    expect(await (await ask()).text()).toContain("[DONE]");
+    expect((await status()).engine).toMatchObject({ state: "ready", modelId: big.id });
+  } finally {
+    settings.values = saved;
+    rmSync(join(HOME, "models", big.main.localName));
   }
 }, 60_000);
 

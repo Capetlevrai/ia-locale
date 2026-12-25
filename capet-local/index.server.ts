@@ -176,11 +176,18 @@ export default function contribute(server: PluginServerContext) {
   const installBasalt = () => installBasaltRuntime().then(forgetBasaltFailures);
 
   /** `model`, or the llama.cpp one that replaces it when Basalt can't serve (basalt.ts). */
-  async function serving(model: CatalogModel): Promise<{ model: CatalogModel; notice?: string }> {
+  async function serving(model: CatalogModel, values: LocalSettings): Promise<{ model: CatalogModel; notice?: string }> {
     if (!isBasalt(model)) return { model };
     const card = await gpu();
-    const variant = card ? (await engineVariant(card, (await readSettings()).values.backend)).variant : null;
-    return servingModel(model, { card, exe: basaltExe(), models: MODELS, ramGb: Math.round(totalmem() / 1024 ** 3), usable: (m) => !!variant && modelInstalled(m) && !!findServerExe(variant, m.runtimeTag) });
+    const variant = card ? (await engineVariant(card, values.backend)).variant : null;
+    const fits = (m: CatalogModel) => {
+      try {
+        return !!card && !!variant && !!compose(m, "", card, variant, values, "");
+      } catch {
+        return false;
+      }
+    };
+    return servingModel(model, { card, exe: basaltExe(), models: MODELS, ramGb: Math.round(totalmem() / 1024 ** 3), fits, usable: (m) => !!variant && modelInstalled(m) && !!findServerExe(variant, m.runtimeTag) });
   }
 
   /** A Basalt pack still chosen on a PC that can't run it (any more): it neither serves nor stays in the way. */
@@ -323,6 +330,25 @@ export default function contribute(server: PluginServerContext) {
     return MCPS.filter((m) => values.mcp[m.id] ?? m.enabledByDefault);
   }
 
+  /** The plan of `model` with these settings. Throws when their VRAM budget can't hold it. */
+  function compose(model: CatalogModel, exe: string, card: GpuInfo, variant: RuntimeVariant, values: LocalSettings, revision: string): engine.EnginePlan {
+    const streamer = values.streamer && /RTX 4090$/i.test(card.name.trim());
+    const next = {
+      ...engine.makePlan(model, exe, variant, { ...values, streamer }, revision, card.vendor, card.vramTotalMiB),
+      streamerFiles: values.streamer && values.streamerFiles,
+    };
+    if (next.budgetMiB !== null) {
+      const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
+      if (next.budgetMiB < min) {
+        throw new Error(
+          `${model.label} ne tient pas dans ${values.vramBudgetGb} Go : il faut au moins ${Math.ceil(min / 1024)} Go` +
+            (engine.visionOnGpu(next) ? " (ou désactive la vision)." : "."),
+        );
+      }
+    }
+    return next;
+  }
+
   /**
    * `overrides` lets the test API try other settings without touching the saved ones.
    * `modelId` is the model an agent asked for, when it is not the one saved in the settings.
@@ -334,7 +360,7 @@ export default function contribute(server: PluginServerContext) {
     const chosen = findModel(values.modelId);
     if (!chosen) throw new Error("Aucun modèle choisi");
     if (!modelInstalled(chosen) && !(await outOfReach(chosen))) throw new Error(`${chosen.label} n'est pas téléchargé`);
-    const { model, notice: replaced } = await serving(chosen);
+    const { model, notice: replaced } = await serving(chosen, values);
     const ramGb = Math.round(totalmem() / 1024 ** 3);
     if (model.minRamGb && ramGb < model.minRamGb) {
       throw new Error(`${model.label} demande au moins 32 Go de RAM (${ramGb} Go détectés sur ce PC).`);
@@ -352,22 +378,7 @@ export default function contribute(server: PluginServerContext) {
             : "Le moteur llama.cpp n'est pas installé",
       );
     }
-    const streamer = values.streamer && /RTX 4090$/i.test(card.name.trim());
-    const next = {
-      ...engine.makePlan(model, exe, variant, { ...values, streamer }, revision, card.vendor, card.vramTotalMiB),
-      streamerFiles: values.streamer && values.streamerFiles,
-      notice: replaced ?? notice,
-    };
-    if (next.budgetMiB !== null) {
-      const min = engine.minBudgetMiB(model, engine.visionOnGpu(next), next.speculative === "dflash");
-      if (next.budgetMiB < min) {
-        throw new Error(
-          `${model.label} ne tient pas dans ${values.vramBudgetGb} Go : il faut au moins ${Math.ceil(min / 1024)} Go` +
-            (engine.visionOnGpu(next) ? " (ou désactive la vision)." : "."),
-        );
-      }
-    }
-    return next;
+    return { ...compose(model, exe, card, variant, values, revision), notice: replaced ?? notice };
   }
 
   /** Largest context announced for a model that was never loaded with the current settings. */
@@ -524,7 +535,7 @@ export default function contribute(server: PluginServerContext) {
     const asked = findModel(id);
     if (!asked) throw new Error(`Modèle inconnu : ${id}`);
     if (!modelInstalled(asked) && !(await outOfReach(asked))) throw new Error(`${asked.label} n'est pas téléchargé`);
-    const target = (await serving(asked)).model;
+    const target = (await serving(asked, (await readSettings()).values)).model;
     if (engine.isReady() && engine.currentPlan()?.model.id === target.id) return target.id;
 
     // Validate before engine.start replaces the current model. Keep the target across backend retries.
@@ -843,7 +854,7 @@ export default function contribute(server: PluginServerContext) {
 
     const chosen = findModel(values.modelId);
     const replaced = isBasalt(chosen) && !basaltEligible(card);
-    const selected = replaced ? await serving(chosen!).then((s) => s.model, () => undefined) : chosen;
+    const selected = replaced ? await serving(chosen!, values).then((s) => s.model, () => undefined) : chosen;
     const budgetOptions: Status["budgetOptions"] = [];
     if (selected && card) {
       const min = Math.ceil(engine.minBudgetMiB(selected, vision(selected), dflash(selected)) / 1024);

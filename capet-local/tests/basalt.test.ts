@@ -117,16 +117,16 @@ describe("échelle d'essais", () => {
 
   test("16 Go, 15,3 Gio libres : ce qui a chargé sur la carte, dans l'ordre", () => {
     expect(steps()).toEqual(["64K/300", "48K/300", "32K/300", "64K/1024 sans DFlash"]);
-    expect(steps(light)).toEqual(["128K/1024", "64K/1024", "64K/300", "48K/300", "64K/1024 sans DFlash"]);
+    expect(steps(light)).toEqual(["128K/1024", "64K/1024", "48K/300", "32K/300", "64K/1024 sans DFlash"]);
   });
 
-  test("16 Go : 48K toujours essayé après 64K, quelle que soit la VRAM libre", () => {
+  test("16 Go : 48K puis 32K avec DFlash toujours essayés, quelle que soit la VRAM libre", () => {
     // Down to 14550: 14861 is what the real card had when 48K/300 loaded.
     for (const pack of [model, light]) {
       for (let freeMiB = 14550; freeMiB <= 16303; freeMiB += 25) {
         const tries = steps(pack, { freeMiB });
-        expect(tries.indexOf("48K/300"), `${pack.id} ${freeMiB}`).toBe(tries.indexOf("64K/300") + 1);
-        expect(tries.at(-1), `${pack.id} ${freeMiB}`).toBe("64K/1024 sans DFlash");
+        expect(tries.slice(-3), `${pack.id} ${freeMiB}`).toEqual(["48K/300", "32K/300", "64K/1024 sans DFlash"]);
+        expect(tries.length, `${pack.id} ${freeMiB}`).toBeLessThan(6);
       }
     }
   });
@@ -138,7 +138,7 @@ describe("échelle d'essais", () => {
 
   test("part de la VRAM libre, pas de la taille de la carte", () => {
     expect(steps(model, { freeMiB: 23000 })[0]).toBe("128K/1024");
-    expect(steps(big, { freeMiB: 23000 })).toEqual(["128K/1024", "64K/1024", "64K/300", "48K/300", "64K/1024 sans DFlash"]);
+    expect(steps(big, { freeMiB: 23000 })).toEqual(["128K/1024", "64K/1024", "48K/300", "32K/300", "64K/1024 sans DFlash"]);
     // Almost nothing free: one try, the lightest, and the engine decides.
     expect(steps(model, { freeMiB: 5000 })).toEqual(["64K/1024 sans DFlash"]);
     expect(steps(model, { freeMiB: null }).length).toBe(5);
@@ -146,7 +146,8 @@ describe("échelle d'essais", () => {
 
   test("réglages : contexte à la main, budget, DFlash coupé", () => {
     expect(steps(model, { ctx: 16384 })).toEqual(["16K/1024", "16K/300", "16K/1024 sans DFlash"]);
-    expect(steps(big, { ctx: 262144, freeMiB: 30000 })[0]).toBe("256K/1024");
+    expect(steps(big, { ctx: 262144, freeMiB: 30000 })).toEqual(["256K/1024", "128K/1024", "48K/300", "32K/300", "64K/1024 sans DFlash"]);
+    expect(steps(model, { ctx: 262144, freeMiB: null })).toEqual(["256K/1024", "128K/1024", "48K/300", "32K/300", "64K/1024 sans DFlash"]);
     expect(steps(light, { budgetMiB: 14600 })[0]).toBe("128K/1067");
     expect(steps(model, { dflash: false })).toEqual(["128K/1024 sans DFlash", "64K/1024 sans DFlash", "64K/300 sans DFlash", "48K/300 sans DFlash", "32K/300 sans DFlash"]);
   });
@@ -200,6 +201,16 @@ describe("modèle de remplacement", () => {
   test("24 Go : la version 24 Go d'abord", () => {
     basalt.noteBasaltFailure(model.id, "crash");
     expect(ask({ card: card({ vramTotalMiB: 24463 }) }).model.id).toBe("muse-glimmer-1.5-30b-24");
+  });
+
+  test("budget de VRAM : le premier qui y tient, sinon c'est le budget qui est dit", () => {
+    basalt.noteBasaltFailure(model.id, "crash");
+    const roomy = { card: card({ vramTotalMiB: 32607 }) };
+    const only16 = (m: { id: string }) => m.id === "muse-glimmer-1.5-30b-16";
+    expect(ask(roomy).model.id).toBe("muse-glimmer-1.5-30b-24");
+    expect(ask({ ...roomy, fits: only16 }).model.id).toBe("muse-glimmer-1.5-30b-16");
+    expect(() => ask({ ...roomy, fits: only16, usable: (m) => !only16(m) })).toThrow(/Installe « Muse Glimmer 1\.5 30B — 16 Go/);
+    expect(() => ask({ ...roomy, fits: () => false })).toThrow(/ne tient dans ton budget de VRAM/);
   });
 
   test("une panne d'un paquet ne condamne pas les autres, une panne du moteur si", () => {
