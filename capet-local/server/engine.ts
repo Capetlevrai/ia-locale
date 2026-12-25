@@ -8,7 +8,7 @@ import type { EngineStatus, GpuInfo, GpuVendor } from "../shared/rpc";
 import { streamerModeOf, type LocalSettings } from "../shared/settings";
 import { streamerWanted } from "../shared/streamer";
 import { isRocm, type CatalogModel, type RuntimeVariant } from "./catalog";
-import { detectGpu, processGpuMemory, rocmCard, virtualMemory, vulkanCard } from "./hardware";
+import { detectGpu, detectStreamingApp, portOwners, processGpuMemory, rocmCard, virtualMemory, vulkanCard } from "./hardware";
 import { ENGINE_PORT, IS_WINDOWS, paths } from "./paths";
 import { ensureChatTemplate } from "./templates";
 
@@ -52,7 +52,7 @@ const LOG_LINES = 40;
 let child: ChildProcess | null = null;
 /** The plan as asked for. load() works on copies when it moves the projector or caps the context. */
 let current: EnginePlan | null = null;
-/** planKey(current), taken before load() can fall back from the reinforced profile. */
+/** planKey(current): what the engine really runs with, after load() fell back from the reinforced profile too. */
 let requestedKey: string | null = null;
 let starting: Promise<void> | null = null;
 /** The plan `starting` is loading. */
@@ -234,7 +234,7 @@ export function makePlan(
     // Recording the graphs once cut the NVIDIA microphone effect in OBS, whose camera cutout also runs
     // on CUDA. OBS Enhanced is the same obs64.exe. Next to it they stay off even with the mode off.
     cudaGraphs: settings.cudaGraphs && !streamerActive && !streamingApp && variant.startsWith("cuda-") && !isOrtaria(model),
-    glimmerReady: model.id in GLIMMER_UBATCH && existsSync(paths.glimmer4090) && existsSync(GLIMMER_EXE),
+    glimmerReady: !glimmerCrashed && model.id in GLIMMER_UBATCH && existsSync(paths.glimmer4090) && existsSync(GLIMMER_EXE),
     ctx: streamer ? Math.min(ctx ?? 65536, 65536) : ctx,
     budgetMiB: settings.contextMode === "budget" && settings.vramBudgetGb > 0 ? Math.round(settings.vramBudgetGb * 1024) : null,
     revision,
@@ -425,6 +425,9 @@ const GLIMMER_BESIDE_MIB = 4483;
 /** Kept free after loading, as for --fit. */
 const GLIMMER_KEEP_MIB = 512;
 
+/** Glimmer died by itself once loaded: llama.cpp serves until the next start of Paseo, or it would crash in a loop. */
+let glimmerCrashed = false;
+
 export interface GlimmerLaunch {
   ctx: number;
   ubatch: number;
@@ -435,19 +438,11 @@ export function glimmerLaunch(
   plan: EnginePlan,
   gpu: Pick<GpuInfo, "vendor" | "index" | "name"> | null,
   freeMiB: number | null,
-  budgetMiB: number | null,
 ): GlimmerLaunch | null {
   const { model } = plan;
   const ubatch = GLIMMER_UBATCH[model.id];
   if (!IS_WINDOWS || !gpu || gpu.vendor !== "nvidia" || gpu.index < 0 || !isRtx4090(gpu.name) || !plan.variant.startsWith("cuda-") ||
-      ubatch === undefined || plan.speculative !== "dflash" || plan.budgetMiB !== null) return null;
-  if (!plan.glimmerReady) {
-    // Bench only (bench4090/README.md): never next to OBS.
-    return process.env.CAPET_GLIMMER_4090 === "1" && model.id === "muse-glimmer-1.5-30b-24" && !plan.streamerActive && !plan.streamingApp &&
-      plan.ctx === 65536 && !visionOnGpu(plan) && budgetMiB !== null && budgetMiB >= 19500
-      ? { ctx: 65536, ubatch }
-      : null;
-  }
+      !plan.glimmerReady || ubatch === undefined || plan.speculative !== "dflash" || plan.budgetMiB !== null) return null;
   const ctx = plan.streamerActive ? plan.ctx : plan.ctx ?? GLIMMER_CTX;
   if (freeMiB === null || (ctx !== 65536 && plan.ctx !== null) || ctx === null) return null;
   // 20.5 GB is enough at 64K, except for the larger model with its projector on the card and full batches.
@@ -456,8 +451,8 @@ export function glimmerLaunch(
   return freeMiB >= neededMiB ? { ctx, ubatch: plan.streamerActive ? 128 : ubatch } : null;
 }
 
-function glimmer4090(plan: EnginePlan, gpu: GpuInfo | null, freeMiB: number | null, budgetMiB: number | null): GlimmerLaunch | null {
-  const launch = glimmerLaunch(plan, gpu, freeMiB, budgetMiB);
+function glimmer4090(plan: EnginePlan, gpu: GpuInfo | null, freeMiB: number | null): GlimmerLaunch | null {
+  const launch = glimmerLaunch(plan, gpu, freeMiB);
   return launch && existsSync(GLIMMER_EXE) ? launch : null;
 }
 
@@ -469,7 +464,7 @@ export function engineName(model: Pick<CatalogModel, "engine">, glimmer: boolean
 
 /** Name of the engine that would serve `plan` if it were loaded now, `freeMiB` of VRAM being free. */
 export function plannedEngineName(plan: EnginePlan, gpu: GpuInfo | null, freeMiB: number | null): string {
-  return engineName(plan.model, glimmer4090(plan, gpu, freeMiB, freeMiB === null ? null : freeMiB - 1024) !== null);
+  return engineName(plan.model, glimmer4090(plan, gpu, freeMiB) !== null);
 }
 
 function buildArgs(plan: EnginePlan, marginMiB: number, offload: boolean, glimmer: GlimmerLaunch | null): string[] {
@@ -584,16 +579,20 @@ function pushLog(text: string): void {
   if (status.logTail.length > LOG_LINES) status.logTail.splice(0, status.logTail.length - LOG_LINES);
 }
 
-async function waitHealthy(proc: ChildProcess, timeoutMs: number, ortaria = false): Promise<void> {
+/** `spawnError`: a process that never started has no exit code. */
+async function waitHealthy(proc: ChildProcess, timeoutMs: number, ortaria: boolean, spawnError: () => Error | null): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   const url = `http://127.0.0.1:${ENGINE_PORT}${ortaria ? "/v1/models" : "/health"}`;
   while (Date.now() < deadline) {
+    const failure = spawnError();
+    if (failure) throw failure;
     if (proc.exitCode !== null) throw new Error(`${ortaria ? "ds4-server" : "llama-server"} s'est arrêté (code ${proc.exitCode})`);
-    try {
-      const res = await fetch(url);
-      if (res.ok) return;
-    } catch {
-      // Not listening yet.
+    const healthy = await fetch(url).then((res) => res.ok, () => false); // Not listening yet.
+    if (healthy) {
+      // Another program on that port answers just as well. Owner unknown: trust the answer.
+      const owners = proc.pid ? await portOwners(ENGINE_PORT) : [];
+      if (owners.length === 0 || owners.includes(proc.pid!)) return;
+      throw new Error(`Le port ${ENGINE_PORT} est déjà utilisé par un autre programme : ferme-le, puis relance le modèle.`);
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
@@ -820,11 +819,29 @@ async function launch(
   const pinned = Object.entries(spawnEnv ?? {}).filter(([name]) => /^(GGML_VK_|GGML_CUDA_DISABLE_GRAPHS$|CUDA_VISIBLE_DEVICES$|CUDA_DEVICE_ORDER$|HIP_VISIBLE_DEVICES$|DS4_)/.test(name));
   log.write(`${pinned.map(([name, value]) => `${name}=${value}`).join(" ")}\n\n`);
   sharedAfterLoadMiB = null;
-  const proc = spawnProcess(exe, ortaria ? args : [...args, "--api-key", ENGINE_KEY], {
-    cwd: dirname(exe),
-    stdio: "pipe",
-    windowsHide: true,
-    env: spawnEnv,
+  let proc: ChildProcess;
+  let spawnError: Error | null = null;
+  const notStarted = (error: unknown) => new Error(`${ortaria ? "ds4-server" : "llama-server"} n'a pas pu démarrer : ${error instanceof Error ? error.message : String(error)}`);
+  try {
+    proc = spawnProcess(exe, ortaria ? args : [...args, "--api-key", ENGINE_KEY], {
+      cwd: dirname(exe),
+      stdio: "pipe",
+      windowsHide: true,
+      env: spawnEnv,
+    });
+  } catch (error) {
+    status.state = "error";
+    status.error = notStarted(error).message;
+    log.end(`${status.error}\n`);
+    return "error";
+  }
+  // Without a listener, a failed spawn would take Paseo down with it.
+  proc.on("error", (error) => {
+    if (proc.pid !== undefined) return; // It runs: a signal that could not be sent, "exit" tells the rest.
+    spawnError = notStarted(error);
+    log.end(`${spawnError.message}\n`);
+    // No "exit" will come: nothing to stop or to wait for.
+    if (child === proc) child = null;
   });
   child = proc;
   if (lowPriority && proc.pid) {
@@ -852,6 +869,7 @@ async function launch(
     if (child !== proc) return;
     child = null;
     status.engineName = null;
+    if (glimmer && status.state === "ready") glimmerCrashed = true;
     // Died without being asked to, and not for lack of memory: this ROCm build and this PC don't get along.
     if (isRocm(plan.variant) && !memoryFailure) rocmDead.add(plan.exe);
     // Out of memory on a request: the calibrated margin was too tight for this PC.
@@ -872,7 +890,7 @@ async function launch(
         if (!lowered) status.notice = "Mode streamer : priorité GPU indisponible. Priorité CPU réduite demandée.";
       }
     }
-    await waitHealthy(proc, 15 * 60_000, ortaria);
+    await waitHealthy(proc, 15 * 60_000, ortaria, () => spawnError);
     status.ctx = (await readContext(ortaria)) ?? plan.ctx ?? (ortaria ? (plan.model.ortaria?.ctx ?? 32768) : null);
     const freeAfter = (await detectGpu())?.vramFreeMiB ?? null;
     status.vramUsedMiB = freeBefore !== null && freeAfter !== null ? freeBefore - freeAfter : null;
@@ -985,12 +1003,15 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     // grace period on every swap, restart or superseded load.
     if (!plan.streamer || isOrtaria(plan.model) || mine !== 1) await new Promise((resolve) => setTimeout(resolve, 1500));
     const gpuInfo = await detectGpu();
+    // Stopped or replaced meanwhile: the status is no longer this load's to write.
+    if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
     const streaming = plan.streamerActive;
     const freeBefore = gpuInfo?.vramFreeMiB ?? null;
     if (plan.streamer && plan.streamerFallback && (freeBefore === null || freeBefore < 20480)) {
       // Automatic mode never refuses to load: keep the common settings. Changed in place, so that
       // currentPlan() stays the object the caller holds.
       Object.assign(plan, plan.streamerFallback, { streamer: false });
+      requestedKey = planKey(plan);
       status.ctx = plan.ctx;
     }
     if (plan.streamer && (freeBefore === null || freeBefore < 20480)) {
@@ -1074,7 +1095,7 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
     // so we reserve the draft weights + ~512 MiB KV/compute headroom in marginMiB to avoid OOM on first request.
     const dflashUnaccounted = plan.speculative === "dflash" && plan.model.dflash ? Math.ceil(plan.model.dflash.size / MIB) + 512 : 0;
     const fitUnaccounted = (amdTight || isMetal ? 0 : FIT_UNACCOUNTED_MIB + (hasPle(plan.model) ? 650 : 0)) + dflashUnaccounted;
-    let glimmer = vmCapped ? null : glimmer4090(plan, gpuInfo, freeBefore, budgetMiB);
+    let glimmer = vmCapped ? null : glimmer4090(plan, gpuInfo, freeBefore);
     for (;;) {
       const marginMiB = budgetMiB !== null && freeBefore !== null ? Math.max(512, freeBefore - budgetMiB + fitUnaccounted - adjustMiB) : 1024;
       const offload = !isMetal && plan.ctx === null && budgetMiB !== null &&
@@ -1085,6 +1106,12 @@ function load(plan: EnginePlan, mine: number): Promise<void> {
         status.notice = plan.model.denseOffload
           ? `Certaines couches passent en RAM pour garder ${ctxK}K de contexte. Le processeur peut ralentir la génération.`
           : `Une partie du modèle tourne sur le processeur pour garder ${ctxK}K de contexte (modèle MoE : la vitesse reste bonne).`;
+      }
+      // OBS can open while the model waits or loads: never record graphs next to it (see makePlan).
+      // Changed in place like the fallback above: a plan with graphs is never one of the streaming copies.
+      if (plan.cudaGraphs && (await detectStreamingApp())) {
+        plan.cudaGraphs = false;
+        requestedKey = planKey(plan);
       }
       if (superseded()) throw new Superseded("Chargement remplacé par un autre.");
       // Glimmer runs at the context it was measured with; llama.cpp, after it, at the one of the plan.

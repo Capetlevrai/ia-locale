@@ -4,6 +4,8 @@ Dans IA locale, section « Mémoire de travail », laisser **Mode streamer** sur
 
 Sur toutes les machines, le mode garde de la VRAM libre, réduit la priorité, plafonne le contexte automatique à 65 536 tokens et coupe les graphes CUDA. La suite décrit le profil renforcé, qui cible Windows et la RTX 4090. Il conserve les contextes manuels plus petits et limite le contexte à 65 536 tokens. Le mode Budget VRAM garde son fonctionnement habituel et désactive le profil matériel. Les autres modèles n'ont que les réglages communs.
 
+Exception : hors du profil renforcé (autre carte, mode Budget VRAM, ou repli automatique faute de VRAM libre), Mistral 5 Turbo Ortaria garde son contexte de 131 072 tokens, le réglage avec lequel il a été mesuré. C'est le nombre d'experts en VRAM qui baisse pour laisser de la place à OBS. Un contexte manuel plus petit reste respecté. Avec le profil renforcé, il est à 65 536 tokens comme les autres.
+
 - Le moteur demande une priorité CPU et GPU réduite. La vérification de la classe WDDM est inscrite dans le journal du moteur. OBS reste inchangé.
 - Après arrêt du moteur précédent, une lecture indisponible ou inférieure à 20 Gio de VRAM libre bloque le chargement si le mode est sur Activé. En Automatique, seuls les réglages communs s'appliquent. Cette mesure ponctuelle ne garantit aucune réserve pendant toute la session.
 - Muse conserve DFlash-2 en mode automatique si le brouillon est installé. Température par défaut de 0,6 avec DFlash, micro-lots de 128 et démarrage CUDA sans échauffement.

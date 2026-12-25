@@ -421,7 +421,7 @@ export default function contribute(server: PluginServerContext) {
     }, p.streamerFiles);
     // The agent's command line has its own tool list: it follows, without holding up the model.
     demoSynced = p.streamerFiles;
-    if (paseoClient && providerRegistered && p.streamerFiles !== registeredFiles) void registerProvider(paseoClient, p.streamerFiles).catch(() => {});
+    if (paseoClient && providerRegistered) void registerProvider(paseoClient, p.streamerFiles).catch(() => {});
     // Paseo caches the provider's model list: re-probe when the model or its context
     // changes, so every agent's model picker shows the name of the model that answers.
     const exposed = `${p.model.id}|${ctx}`;
@@ -486,6 +486,18 @@ export default function contribute(server: PluginServerContext) {
     await orphanCleanup;
   }
 
+  /** Counts the explicit stops: a load being prepared or retried meanwhile gives up. */
+  let stops = 0;
+  const CANCELED = "Chargement annulé : le modèle a été arrêté.";
+
+  /** Stop asked for by the user or by Paseo closing the plugin: also gives up the loads in progress or waiting. */
+  async function stopEngine(): Promise<void> {
+    stops++;
+    dropReload();
+    engine.cancelPendingStart();
+    await engine.stop();
+  }
+
   /** Load `next`; when its engine dies while loading and another one takes over (ROCm -> Vulkan), load that one. */
   async function startOrFallBack(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>): Promise<engine.EnginePlan> {
     await engineOwned();
@@ -495,6 +507,9 @@ export default function contribute(server: PluginServerContext) {
   /** Same, engineOwned() already awaited: the load starts before this returns its promise. */
   async function startNow(next: engine.EnginePlan, replan: () => Promise<engine.EnginePlan>): Promise<engine.EnginePlan> {
     assertActive();
+    // This load replaces the engine: whatever waited for that one is void.
+    if (!engine.isServing(next)) dropReload();
+    const before = stops;
     try {
       await engine.start(next);
       return next;
@@ -502,7 +517,7 @@ export default function contribute(server: PluginServerContext) {
       assertActive();
       const other = await replan();
       assertActive();
-      if (other.variant === next.variant) throw error;
+      if (stops !== before || other.variant === next.variant) throw error;
       await engine.start(other);
       return other;
     }
@@ -525,10 +540,17 @@ export default function contribute(server: PluginServerContext) {
     if (engine.isReady() && engine.currentPlan()?.model.id === target.id) return target.id;
 
     // Validate before engine.start replaces the current model. Keep the target across backend retries.
+    const before = stops;
     const replan = () => plan({}, target.id);
-    const next = await replan();
-    while (!idle() && !gone()) await new Promise((resolve) => setTimeout(resolve, 100));
+    let next = await replan();
+    while (!idle() && !gone()) {
+      while (!idle() && !gone()) await new Promise((resolve) => setTimeout(resolve, 100));
+      if (reloading) await reloading;
+      // The answer may have lasted minutes: OBS or the settings can have changed since.
+      if (!gone()) next = await replan();
+    }
     if (gone()) return target.id;
+    if (stops !== before) throw new Error(CANCELED);
     const served = await startOrFallBack(next, replan);
     await syncAgentConfig(served);
     return target.id;
@@ -563,29 +585,26 @@ export default function contribute(server: PluginServerContext) {
     };
   }
 
-  /** Tool list Paseo's entry was last written with, and the one agents' config was last synced to. */
-  let registeredFiles: boolean | null = null;
+  /** Tool list last asked for Paseo's entry, and the one agents' config was last synced to. */
+  let wantedFiles = false;
   let demoSynced: boolean | null = null;
   let registering: Promise<void> = Promise.resolve();
-  /** One at a time: the second caller finds the entry up to date. */
+  /** One at a time, each with the latest choice: the second caller finds the entry up to date. */
   function registerProvider(paseo: PaseoApi, demoFiles: boolean): Promise<void> {
-    const run = registering.then(() => writeProvider(paseo, demoFiles));
+    wantedFiles = demoFiles;
+    const run = registering.then(() => writeProvider(paseo));
     registering = run.catch(() => {});
     return run;
   }
 
-  async function writeProvider(paseo: PaseoApi, demoFiles: boolean): Promise<void> {
-    const entry = await providerEntry(demoFiles);
+  async function writeProvider(paseo: PaseoApi): Promise<void> {
     // A patch makes Paseo probe every agent in every folder and answers only then: over a
     // minute with a dozen projects, during which the chosen model did not load.
     const { config } = await paseo.config.get();
+    const entry = await providerEntry(wantedFiles);
     const saved = (config.providers as Record<string, Record<string, unknown>> | undefined)?.[PROVIDER_ID];
-    if (saved && Object.entries(entry).every(([key, value]) => isDeepStrictEqual(saved[key], value))) {
-      registeredFiles = demoFiles;
-      return;
-    }
+    if (saved && Object.entries(entry).every(([key, value]) => isDeepStrictEqual(saved[key], value))) return;
     await paseo.config.patch({ providers: { [PROVIDER_ID]: entry } });
-    registeredFiles = demoFiles;
   }
 
   /**
@@ -640,8 +659,7 @@ export default function contribute(server: PluginServerContext) {
     }
     if (method === "POST" && path === "pause") {
       paused = true;
-      engine.cancelPendingStart();
-      await engine.stop();
+      await stopEngine();
       return engineSnapshot();
     }
     if (method === "POST" && path === "resume") {
@@ -649,7 +667,7 @@ export default function contribute(server: PluginServerContext) {
       return engineSnapshot();
     }
     if (method === "POST" && path === "stop") {
-      await engine.stop();
+      await stopEngine();
       return engineSnapshot();
     }
     if (method === "POST" && path === "apply") {
@@ -658,17 +676,17 @@ export default function contribute(server: PluginServerContext) {
       const parsed = LocalSettingsSchema.partial().parse(body);
       const overrides = Object.fromEntries(Object.entries(parsed).filter(([key]) => sent.includes(key))) as Partial<LocalSettings>;
       paused = false;
-      let next = await plan(overrides);
+      const replan = () => plan(overrides);
+      const next = await replan();
       lastActivity = Date.now();
+      // A test run must not leave its model/context in OMP's config: agents
+      // created afterwards would start with the test's context window.
+      const loaded = Object.keys(overrides).length === 0 ? syncAgentConfig : undefined;
       try {
-        next = await startOrFallBack(next, () => plan(overrides));
-        lastActivity = Date.now();
+        await new Promise<void>((settled, failed) => void loadWhenQuiet(next, { replan, loaded, settled }).catch(failed));
       } catch {
         // Status carries the error and log tail.
       }
-      // A test run must not leave its model/context in OMP's config: agents
-      // created afterwards would start with the test's context window.
-      if (engine.isReady() && Object.keys(overrides).length === 0) await syncAgentConfig(next);
       return engineSnapshot();
     }
     throw new Error(`Route inconnue : ${method} /capet/${path}`);
@@ -676,21 +694,71 @@ export default function contribute(server: PluginServerContext) {
 
   // --- streamer mode ------------------------------------------------------
 
+  interface Load {
+    /** Plan to load, made again once the engine is quiet: OBS or the settings can change meanwhile. */
+    replan(): Promise<engine.EnginePlan>;
+    /** Once the model is there. */
+    loaded?(served: engine.EnginePlan): Promise<void>;
+    /** Loaded, failed or given up. */
+    settled?(): void;
+    /** Asked for the streamer mode only: useless once it is flipped back. */
+    streamerOnly?: boolean;
+  }
   /**
-   * The plan whose reload was asked for. Void as soon as that engine stops or another load
-   * replaces it, whoever did it: every load has its own plan object.
+   * The load asked for in place of the engine `of`. Void as soon as that engine stops or another
+   * load replaces it, whoever did it: every load has its own plan object.
    */
-  let reloadOf: engine.EnginePlan | null = null;
+  let reload: (Load & { of: engine.EnginePlan }) | null = null;
   /** The reload is being prepared (a fraction of a second): new calls wait for the new engine. */
   let reloading: Promise<string | null> | null = null;
 
   function reloadQueued(): boolean {
-    return reloadOf !== null && engine.isReady() && engine.currentPlan() === reloadOf;
+    return reload !== null && engine.isReady() && engine.currentPlan() === reload.of;
+  }
+
+  function dropReload(): void {
+    const dropped = reload;
+    reload = null;
+    dropped?.settled?.();
+  }
+
+  function runLoad(next: engine.EnginePlan, load: Load): void {
+    lastActivity = Date.now();
+    void startNow(next, load.replan)
+      .then((served) => {
+        lastActivity = Date.now();
+        return load.loaded?.(served);
+      })
+      .catch(() => {}) // The status carries the error.
+      .finally(() => load.settled?.());
+  }
+
+  /**
+   * Every « Apply » goes through here: a load that really replaces the engine waits for the
+   * answers in progress. Returns true when it does; throws when the load can't start.
+   */
+  async function loadWhenQuiet(next: engine.EnginePlan, load: Load): Promise<boolean> {
+    const before = stops;
+    await engineOwned();
+    assertActive();
+    if (stops !== before) throw new Error(CANCELED);
+    // The latest choice wins over a load still waiting.
+    dropReload();
+    const of = engine.currentPlan();
+    if (!of || !engine.isReady() || engine.isServing(next) || callsInFlight() === 0) {
+      // Nothing awaited since the check: no call can start on the engine about to stop.
+      runLoad(next, load);
+      return false;
+    }
+    reload = { ...load, of };
+    return true;
   }
 
   function streamerSnapshot(values: LocalSettings): StreamerStatus {
     const loaded = engine.isReady() ? engine.currentPlan() : null;
-    return streamerStatus(streamerModeOf(values), lastStreamingApp(), loaded ? loaded.streamerActive : null, reloadQueued());
+    const status = streamerStatus(streamerModeOf(values), lastStreamingApp(), loaded ? loaded.streamerActive : null, reloadQueued());
+    // Another load waiting (another model…) is not this mode's business, unless it brings the change along.
+    return { ...status, queued: status.queued && (status.pending || !!reload?.streamerOnly) };
   }
 
   async function streamerNow(): Promise<StreamerStatus> {
@@ -704,39 +772,31 @@ export default function contribute(server: PluginServerContext) {
   }
 
   async function startReload(): Promise<string | null> {
-    if (!reloadOf || callsInFlight() > 0) return null;
-    // The loaded model, even when an agent asked for another one than the chosen one.
-    const { id } = reloadOf.model;
-    const replan = () => plan({}, id);
+    const load = reload;
+    if (!load || callsInFlight() > 0) return null;
     try {
-      const next = await replan();
+      const next = await load.replan();
       await engineOwned();
       // Canceled or replaced meanwhile, or a call got in first: the next quiet moment tries again.
-      if (!reloadQueued() || callsInFlight() > 0) return null;
-      reloadOf = null;
-      lastActivity = Date.now();
+      if (reload !== load || !reloadQueued() || callsInFlight() > 0) return null;
+      reload = null;
       // Nothing awaited since the check above: no call can start on the engine about to stop.
-      void startNow(next, replan)
-        .then((served) => {
-          lastActivity = Date.now();
-          return syncAgentConfig(served);
-        })
-        .catch(() => {}); // The status carries the error.
+      runLoad(next, load);
       return null;
     } catch (error) {
-      reloadOf = null;
+      if (reload === load) dropReload();
       return error instanceof Error ? error.message : String(error);
     }
   }
 
   /** Flipped back before the reload took place: nothing left to do. */
   function dropUselessReload(values: LocalSettings): void {
-    if (reloadOf && !streamerSnapshot(values).pending) reloadOf = null;
+    if (reload?.streamerOnly && !streamerSnapshot(values).pending) dropReload();
   }
 
   async function runStreamerCommand(command: StreamerCommand): Promise<string | undefined> {
     if ("action" in command && command.action === "cancel") {
-      reloadOf = null;
+      dropReload();
       return;
     }
     if ("action" in command && command.action === "apply") {
@@ -748,7 +808,13 @@ export default function contribute(server: PluginServerContext) {
             : "Aucun modèle chargé : le réglage servira au prochain lancement.",
         );
       }
-      reloadOf = engine.currentPlan();
+      // A load already waiting takes the saved settings, this mode included.
+      if (!reloadQueued()) {
+        dropReload();
+        const of = engine.currentPlan()!;
+        // The loaded model, even when an agent asked for another one than the chosen one.
+        reload = { of, replan: () => plan({}, of.model.id), loaded: syncAgentConfig, streamerOnly: true };
+      }
       const problem = await tryReload();
       if (problem) throw new Error(problem);
       return reloadQueued() ? "Le modèle sera rechargé après la réponse en cours." : undefined;
@@ -802,7 +868,7 @@ export default function contribute(server: PluginServerContext) {
     loadedModel: () => (engine.isReady() ? (engine.currentPlan()?.model.id ?? null) : null),
     onActivity: () => (lastActivity = Date.now()),
     onIdle() {
-      if (!reloadQueued()) return;
+      if (!reloadQueued()) return dropReload();
       void tryReload().then((problem) => {
         if (problem) engine.engineStatus().notice = `Rechargement impossible : ${problem}`;
       });
@@ -825,7 +891,7 @@ export default function contribute(server: PluginServerContext) {
   lastStreamingApp();
 
   function settingsChanged(): void {
-    if (reloadOf) void readSettings().then(({ values }) => dropUselessReload(values)).catch(() => {});
+    if (reload) void readSettings().then(({ values }) => dropUselessReload(values)).catch(() => {});
     const state = engine.engineStatus().state;
     if (state === "ready" || state === "starting") return; // Apply will sync with the loaded model.
     void plan()
@@ -1181,36 +1247,32 @@ export default function contribute(server: PluginServerContext) {
     paused = false;
     const previousUsedMiB = engine.isReady() ? (engine.engineStatus().vramUsedMiB ?? 0) : 0;
     gpuCache = null; // fresh free-VRAM reading for the message
+    const before = stops;
     let next: engine.EnginePlan;
+    let unchanged: boolean;
+    let waiting: boolean;
     try {
       next = await plan();
-      if (!engine.isServing(next) && (next.streamer || engine.currentPlan()?.streamer) && callsInFlight() > 0) {
-        return { ok: false, message: "Réponse en cours. Attends sa fin avant de changer de modèle." };
-      }
       await gpu();
-      // OMP must find its config the moment Paseo probes the new provider;
-      // the real context size replaces this estimate once the model is loaded.
-      await syncAgentConfig(next);
-      await registerProvider(paseo, next.streamerFiles);
-      assertActive();
+      // During an answer, the agents keep the config of the model that is answering.
+      if (engine.isServing(next) || !engine.isReady() || callsInFlight() === 0) {
+        // OMP must find its config the moment Paseo probes the new provider;
+        // the real context size replaces this estimate once the model is loaded.
+        await syncAgentConfig(next);
+        await registerProvider(paseo, next.streamerFiles);
+        next = await plan(); // Registering can last a minute: OBS or the settings can have changed.
+      }
+      if (stops !== before) throw new Error(CANCELED);
+      unchanged = engine.isServing(next);
+      // Loading takes from seconds to minutes: answer now, the UI polls status.
+      waiting = await loadWhenQuiet(next, {
+        replan: () => plan(),
+        loaded: (served) => syncAgentConfig(served).then(() => refreshProvider(paseo)),
+      });
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
-    const unchanged = engine.isServing(next);
-    if (!unchanged && (next.streamer || engine.currentPlan()?.streamer) && callsInFlight() > 0) {
-      return { ok: false, message: "Réponse en cours. Attends sa fin avant de changer de modèle." };
-    }
-    reloadOf = null;
-    // Loading takes from seconds to minutes: answer now, the UI polls status.
-    lastActivity = Date.now();
-    void engine
-      .start(next)
-      .then(() => {
-        lastActivity = Date.now();
-        return syncAgentConfig(next);
-      })
-      .then(() => refreshProvider(paseo))
-      .catch(() => {});
+    if (waiting) return { ok: true, message: `${next.model.label} sera chargé après la réponse en cours.` };
     if (unchanged) return { ok: true, message: `${next.model.label} tourne déjà avec ces réglages.` };
     return {
       ok: true,
@@ -1224,7 +1286,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(stopRpc, async () => {
-    await engine.stop();
+    await stopEngine();
     return { ok: true };
   });
 
@@ -1232,6 +1294,7 @@ export default function contribute(server: PluginServerContext) {
     clearInterval(idleTimer);
     stopWatchingSettings();
     stopGateway();
-    void engine.stop();
+    paused = true; // A load still being prepared must not start an engine nobody will stop.
+    void stopEngine();
   };
 }

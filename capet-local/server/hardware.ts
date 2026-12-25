@@ -475,6 +475,21 @@ async function readStreamingApp(): Promise<string | null | undefined> {
   }
 }
 
+/** Processes listening on a local TCP port. Empty when none, or when the system can't tell. */
+export async function portOwners(port: number): Promise<number[]> {
+  try {
+    if (IS_WINDOWS) {
+      // The state's name depends on Windows' language: a listener is the one whose remote port is 0.
+      const { stdout } = await execCommand("netstat.exe", ["-ano", "-p", "TCP"], { timeout: 5_000 });
+      return [...stdout.matchAll(/^\s*TCP\s+\S+:(\d+)\s+\S+:0\s.*?(\d+)\s*$/gm)].filter((m) => Number(m[1]) === port).map((m) => Number(m[2]));
+    }
+    const { stdout } = await execCommand("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { timeout: 5_000 });
+    return stdout.split(/\s+/).filter(Boolean).map(Number);
+  } catch {
+    return [];
+  }
+}
+
 async function which(command: string): Promise<string | null> {
   try {
     const { stdout } = await execCommand(IS_WINDOWS ? "where.exe" : "which", [command], { timeout: 5_000 });

@@ -39,10 +39,12 @@ export async function saveSettings(settings: PluginSettings<typeof LocalSettings
     if (isDeepStrictEqual(stored(existed), state.values)) {
       const next = mergeSettings(state.values, patch);
       try {
-        write(next);
+        const written = write(next);
         const saved = await settings.read();
         if (saved.status === "ready" && isDeepStrictEqual(saved.values, next)) return;
-        if (!existed) {
+        // Paseo does not read this file: take it back. Only if it is still ours: a content saved
+        // by Paseo right after stays, and the next attempt merges the patch into it.
+        if (!existed && existsSync(file) && readFileSync(file, "utf8") === written) {
           rmSync(file, { force: true });
           throw new Error(UNREACHABLE);
         }
@@ -65,12 +67,14 @@ function stored(exists: boolean): LocalSettings | null {
   }
 }
 
-function write(values: LocalSettings): void {
+function write(values: LocalSettings): string {
   mkdirSync(dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
+  const text = JSON.stringify({ version: localSettings.version, values });
   try {
-    writeFileSync(temporary, JSON.stringify({ version: localSettings.version, values }), { mode: 0o600 });
+    writeFileSync(temporary, text, { mode: 0o600 });
     renameSync(temporary, file);
+    return text;
   } finally {
     rmSync(temporary, { force: true });
   }
