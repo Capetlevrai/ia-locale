@@ -93,3 +93,12 @@ on("une autre carte prend la place entre le choix et le lancement : Basalt n'est
   expect(state.modelId).toBe(llama.id);
   expect(state.notice).toMatch(/RTX 50.*« Muse Glimmer 1\.5 30B — 16 Go.*llama\.cpp/);
 }, 60_000);
+
+on("mémoire de Windows limitée pendant le repli : le motif du remplacement reste affiché", async () => {
+  pc.vm = { limitMiB: 40000, usedMiB: 39000 };
+  order({ freeMiB: 100 });
+  expect(await (await ask()).text()).toContain("[DONE]");
+  const { engine: state } = await status();
+  expect(state).toMatchObject({ state: "ready", modelId: llama.id });
+  expect(state.notice).toMatch(/pas assez de mémoire.*llama\.cpp.*sert à la place.*Mémoire de Windows très limitée/);
+}, 60_000);

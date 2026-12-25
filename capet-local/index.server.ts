@@ -378,7 +378,7 @@ export default function contribute(server: PluginServerContext) {
             : "Le moteur llama.cpp n'est pas installé",
       );
     }
-    return { ...compose(model, exe, card, variant, values, revision), notice: replaced ?? notice };
+    return { ...compose(model, exe, card, variant, values, revision), notice: replaced ?? notice, ...(replaced ? { standsIn: true as const } : {}) };
   }
 
   /** Largest context announced for a model that was never loaded with the current settings. */

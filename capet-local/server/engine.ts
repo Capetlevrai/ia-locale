@@ -33,6 +33,8 @@ export interface EnginePlan {
   amdLinux: boolean;
   /** Shown with the engine status: why this is not the engine that was asked for. */
   notice?: string;
+  /** llama.cpp in place of Basalt: `notice` says why, and must outlive the other ones of the load. */
+  standsIn?: true;
 }
 
 const LOG_LINES = 40;
@@ -858,6 +860,9 @@ export function start(plan: EnginePlan): Promise<void> {
   const run = (previous ?? Promise.resolve())
     .catch(() => {})
     .then(() => load(plan, mine, () => stops !== stopsBefore))
+    .then(() => {
+      if (plan.standsIn && plan.notice && status.notice !== plan.notice) status.notice = [plan.notice, status.notice].filter(Boolean).join(" ");
+    })
     // Cleared before the callers resume: they read isReady() right after.
     .finally(() => {
       if (starting === run) {

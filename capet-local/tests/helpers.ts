@@ -51,6 +51,8 @@ export const pc = {
   lists: 0,
   /** MiB of the card Windows counts for each process of ours. */
   held: 0,
+  /** Memory Windows can still promise, when it is short. */
+  vm: null as { limitMiB: number; usedMiB: number } | null,
 };
 
 // Nothing leaves this PC, whatever the code under test asks for.
@@ -90,7 +92,7 @@ mock.module("../server/hardware", () => ({
   },
   processGpuMemory: async () => ({ dedicatedMiB: pc.held, sharedMiB: 0 }),
   detectStreamingApp: async () => pc.streaming,
-  virtualMemory: async () => null,
+  virtualMemory: async () => pc.vm,
   findOmp: async () => null,
   hasNpx: async () => false,
 }));
@@ -227,7 +229,7 @@ export async function engineBench() {
   }, 60_000);
 
   beforeEach(async () => {
-    Object.assign(pc, { gpu: card(), streaming: null, onGpuRead: null, refuseKill: false, blind: false, held: 0 });
+    Object.assign(pc, { gpu: card(), streaming: null, onGpuRead: null, refuseKill: false, blind: false, held: 0, vm: null });
     await engine.stop();
     await basalt.settleBasalt();
     basalt.forgetBasaltFailures();
