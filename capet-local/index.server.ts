@@ -619,6 +619,8 @@ export default function contribute(server: PluginServerContext) {
     if (!values.reasoningLimit) return null;
     const allowed = engine.currentPlan()?.model.reasoningEfforts;
     const fallback = allowed && !allowed.includes("medium") && allowed.includes("high") ? "high" : "medium";
+    // Models with a "medium" level (Muse, Swift) get more at "high" than at "medium".
+    if ((effort ?? fallback) === "high" && allowed?.includes("medium")) return 16384;
     return REASONING_BUDGETS[effort ?? fallback] ?? REASONING_BUDGETS[fallback];
   }
 
@@ -875,6 +877,7 @@ export default function contribute(server: PluginServerContext) {
     },
     admin,
     reasoningBudget,
+    reasoningTags: () => engine.currentPlan()?.model.reasoningTags ?? null,
     engineKey: engine.engineKey,
     engine: () => engine.currentPlan()?.model.engine ?? "llama",
     vision: () => engine.engineStatus().vision,

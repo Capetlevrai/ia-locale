@@ -243,6 +243,11 @@ export interface CatalogModel {
   loadMode?: "mmap" | "none";
   /** Reasoning tag parser passed to --reasoning-format (defaults to "deepseek"; "auto" parses [THINK]...). */
   reasoningFormat?: "deepseek" | "auto";
+  /**
+   * Where thinking starts and ends, sent with the reasoning limit. Only for templates whose
+   * parser does not tell llama.cpp: without them it silently drops the limit (b13494, Muse).
+   */
+  reasoningTags?: { start: string; end: string };
   /** Optional Jinja chat template filename bundled under server/templates/ (--chat-template-file). */
   chatTemplateFile?: string;
   /** Optional custom runtime folder prefix in paths.runtime (e.g. "pr35028" or "ortaria-win-sm89"). */
@@ -470,6 +475,7 @@ const SWIFT_MMPROJ: HfFile = {
 const MUSE_GLIMMER_REVISION = "1491ead86f7115fd71108463163dbe4382e749d1";
 /** AtomicChat's abliterated Muse Glimmer 1.5 30B repo, pinned for exact size & SHA-256. */
 const MUSE_GLIMMER_UNCENSORED_REVISION = "be02fed9b4b2145d47068a2589e4cfcfef374b56";
+const MUSE_GLIMMER_REASONING_TAGS = { start: " to=self<|message|>", end: "<|eom|>" };
 const MUSE_GLIMMER_SAMPLING = { temp: 1.0, topP: 0.95, topK: 64, minP: 0.0 };
 const MUSE_GLIMMER_COMPAT = { ...QWEN_COMPAT };
 const MUSE_GLIMMER_DFLASH: NonNullable<CatalogModel["dflash"]> = {
@@ -516,6 +522,7 @@ export const MODELS: CatalogModel[] = [
     minVramGb: 19,
     kvKiBPerToken: 7,
     reasoningFormat: "auto",
+    reasoningTags: MUSE_GLIMMER_REASONING_TAGS,
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
@@ -548,6 +555,7 @@ export const MODELS: CatalogModel[] = [
     minRamGb: 24,
     kvKiBPerToken: 7,
     reasoningFormat: "auto",
+    reasoningTags: MUSE_GLIMMER_REASONING_TAGS,
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
@@ -827,6 +835,7 @@ export const MODELS: CatalogModel[] = [
     minVramGb: 20,
     kvKiBPerToken: 7,
     reasoningFormat: "auto",
+    reasoningTags: MUSE_GLIMMER_REASONING_TAGS,
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],
@@ -857,6 +866,7 @@ export const MODELS: CatalogModel[] = [
     minRamGb: 24,
     kvKiBPerToken: 7,
     reasoningFormat: "auto",
+    reasoningTags: MUSE_GLIMMER_REASONING_TAGS,
     sampling: MUSE_GLIMMER_SAMPLING,
     ompCompat: MUSE_GLIMMER_COMPAT,
     reasoningEfforts: ["low", "medium", "high", "xhigh"],

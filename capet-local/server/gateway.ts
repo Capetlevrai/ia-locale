@@ -33,6 +33,8 @@ export interface GatewayHooks {
   onIdle(): void;
   /** Reasoning token cap for a request's effort level, or null for no cap. */
   reasoningBudget(effort: string | null): Promise<number | null>;
+  /** Thinking markers of the loaded model, when llama.cpp cannot find them itself. */
+  reasoningTags?(): { start: string; end: string } | null;
   /** Whether the running engine loaded its vision projector. */
   vision(): boolean;
   /** Sampling for the loaded model, or null before it loads. */
@@ -663,6 +665,11 @@ async function capReasoning(json: Record<string, unknown>, hooks: GatewayHooks):
   json.reasoning_budget_tokens = budget;
   json.reasoning_budget_message =
     "Time is up for thinking. Stop planning and act now: answer or call the next tool with what you have.";
+  const tags = hooks.reasoningTags?.();
+  if (tags) {
+    json.reasoning_budget_start_tag = tags.start;
+    json.reasoning_budget_end_tags = [tags.end];
+  }
 }
 
 function rewrite(json: Record<string, unknown>, modelId: string): void {
