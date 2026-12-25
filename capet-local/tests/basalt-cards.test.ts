@@ -24,7 +24,7 @@ test("cartes non prévues : Basalt n'apparaît nulle part, rien d'autre ne chang
   const stale = await ids({ driverMajor: 579 });
   const rtx50 = await ids({});
   for (const list of [old, amd, stale]) expect(list.all.some((id) => id.includes("basalt"))).toBe(false);
-  expect(rtx50.all.filter((id) => id.includes("basalt")).length).toBe(WINDOWS && process.arch === "x64" ? 4 : 0);
+  expect(rtx50.all.filter((id) => id.includes("basalt")).length).toBe(WINDOWS && process.arch === "x64" ? 5 : 0);
   expect(rtx50.all.filter((id) => !id.includes("basalt"))).toEqual(stale.all);
   // 16 GB of VRAM and enough RAM: the tested pack is recommended, and first. Otherwise nothing moves.
   const ram = Math.round(totalmem() / 1024 ** 3);

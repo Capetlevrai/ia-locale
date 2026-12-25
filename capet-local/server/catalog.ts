@@ -251,7 +251,7 @@ export interface CatalogModel {
   /** Inference engine backend (defaults to "llama" for llama-server; "ortaria" for ds4-server; "basalt": basalt.ts). */
   engine?: "llama" | "ortaria" | "basalt";
   /** Basalt pack: what it puts on the card, drafter included. Vision and drafter are in `main`. */
-  basalt?: { cardMiB: number };
+  basalt?: { cardMiB: number; standIns?: string[] };
   /** Ortaria (ds4-server) specific launch tuning for hybrid VRAM/RAM MoE streaming. */
   ortaria?: {
     cacheExperts: number;

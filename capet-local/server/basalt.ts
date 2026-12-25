@@ -338,18 +338,18 @@ export function forgetBasaltFailures(): void {
   failures.clear();
 }
 
-/** llama.cpp models that stand in for a Basalt one, best first. */
+/** llama.cpp models that stand in for a Basalt one, best first, unless the pack names its own (`basalt.standIns`). */
 const STAND_INS = ["muse-glimmer-1.5-30b-24", "muse-glimmer-1.5-30b-16"];
 
 /** Those this PC can hold, by the catalogue's own figures. */
-function standInsFor(models: CatalogModel[], vramGb: number, ramGb: number): CatalogModel[] {
-  return STAND_INS.map((id) => models.find((m) => m.id === id))
+function standInsFor(model: CatalogModel, models: CatalogModel[], vramGb: number, ramGb: number): CatalogModel[] {
+  return (model.basalt?.standIns ?? STAND_INS).map((id) => models.find((m) => m.id === id))
     .filter((m): m is CatalogModel => !!m && vramGb >= m.minVramGb && ramGb >= (m.minRamGb ?? 0));
 }
 
 /** What to say after "Basalt could not be installed": a first install has nothing else to serve with. */
-export function withoutBasalt(models: CatalogModel[], vramGb: number, ramGb: number): string {
-  const [first] = standInsFor(models, vramGb, ramGb);
+export function withoutBasalt(model: CatalogModel, models: CatalogModel[], vramGb: number, ramGb: number): string {
+  const [first] = standInsFor(model, models, vramGb, ramGb);
   return first
     ? `Pour t'en passer : installe « ${first.label} » et le moteur llama.cpp dans IA locale.`
     : "Pour t'en passer : choisis un autre modèle dans IA locale.";
@@ -374,8 +374,9 @@ export function servingModel(
   if (!why) return { model };
   const vramGb = o.card ? Math.round(o.card.vramTotalMiB / 1024) : 0;
   // Failed: the same model on the other engine. Never possible on this card: whatever serves here, best first.
-  const others = eligible ? [] : o.models.filter((m) => (m.engine ?? "llama") === "llama" && !m.appleOnly && !STAND_INS.includes(m.id));
-  const onThisPc = [...standInsFor(o.models, vramGb, o.ramGb), ...others.filter((m) => vramGb >= m.minVramGb && o.ramGb >= (m.minRamGb ?? 0))];
+  const own = standInsFor(model, o.models, vramGb, o.ramGb);
+  const others = eligible ? [] : o.models.filter((m) => (m.engine ?? "llama") === "llama" && !m.appleOnly && !own.includes(m));
+  const onThisPc = [...own, ...others.filter((m) => vramGb >= m.minVramGb && o.ramGb >= (m.minRamGb ?? 0))];
   const fitting = onThisPc.filter((m) => o.fits?.(m) ?? true);
   const again = failed ? " Basalt sera réessayé au prochain démarrage de Paseo." : o.exe || !eligible ? "" : " Pour l'installer : « Moteur d'IA », dans IA locale.";
   const standIn = fitting.find(o.usable);

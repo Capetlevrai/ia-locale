@@ -122,6 +122,16 @@ function stq(bits: string, size: number, sha256: string): HfFile {
   return { repo: STQ_REPO, file, revision: STQ_REVISION, size, sha256, localName: file };
 }
 
+/** Uncensored: the 3.00-bit pack above with 104 of its text tensors re-encoded, everything else byte for byte the same (its author's check). */
+const UNCENSORED_3_BITS: HfFile = {
+  repo: "Temproll/Muse-Glimmer-1.5-30B-Uncensored-STQ-Basalt",
+  file: "Muse-Glimmer-1.5-30B-Uncensored-STQ-3.00bpw-Attn3.50.basalt",
+  revision: "55ab54d50bd3ffe2973ef87dd60bf5f3f4cab165",
+  size: 14886615095,
+  sha256: "43e94352ccf078700ddb97bf75359169bf042cdcc1251cd7d4f359f91ef35fa9",
+  localName: "Muse-Glimmer-1.5-30B-Uncensored-STQ-3.00bpw-Attn3.50.basalt",
+};
+
 const ONE_FILE = "Un seul fichier : modèle, vision et décodeur spéculatif DFlash-2.";
 
 /** The DFlash-2 drafter on the card (1.74 GiB): not loaded when it is off. */
@@ -186,6 +196,17 @@ export function basaltModels(family: Pick<CatalogModel, "sampling" | "ompCompat"
       recommendedVramGb: 12,
       minVramGb: 11,
       basalt: { cardMiB: 9503 },
+    },
+    {
+      ...common,
+      id: "muse-glimmer-1.5-30b-uncensored-basalt-16",
+      label: "Muse Glimmer 1.5 30B non censuré Basalt — 16 Go",
+      technical: "Temproll / OpenUncensored · Muse Glimmer 1.5 30B Uncensored (dense + DFlash-2) · STQ 3,00 bits · moteur Basalt",
+      description: `Répond aussi aux demandes que les autres modèles refusent. Pour les RTX 50, avec le moteur Basalt, tout sur la carte. ${ONE_FILE} Essayé sur une RTX 5080 Laptop.`,
+      main: UNCENSORED_3_BITS,
+      recommendedVramGb: 16,
+      minVramGb: 15,
+      basalt: { cardMiB: 12511, standIns: ["muse-glimmer-1.5-30b-uncensored-24", "muse-glimmer-1.5-30b-uncensored-16"] },
     },
   ];
 }

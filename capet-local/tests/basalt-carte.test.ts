@@ -11,8 +11,9 @@ import { deflateSync, crc32 } from "node:zlib";
 
 const home = process.env.CAPET_BASALT_CARTE;
 const on = test.skipIf(!home);
-const PACK = "muse-glimmer-1.5-30b-basalt-16";
-const RELAY = "muse-glimmer-1.5-30b-16";
+/** Another pack, and what takes over from it, with CAPET_BASALT_PACK and CAPET_BASALT_RELAIS. */
+const PACK = process.env.CAPET_BASALT_PACK ?? "muse-glimmer-1.5-30b-basalt-16";
+const RELAY = process.env.CAPET_BASALT_RELAIS ?? "muse-glimmer-1.5-30b-16";
 let gateway = "";
 let basalt: typeof import("../server/basalt");
 let hardware: typeof import("../server/hardware");

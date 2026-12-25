@@ -929,7 +929,7 @@ export default function contribute(server: PluginServerContext) {
             if (modelJob?.state === "running") return modelJob;
             if (m.engine === "ortaria" || isBasalt(m)) {
               const rtJob = isBasalt(m) ? basaltRuntimeDownload() : ortariaRuntimeDownload();
-              if (rtJob?.state === "error" && rtJob.error !== "Annulé" && isBasalt(m)) return { ...rtJob, error: `${(rtJob.error ?? "").replace(/[.\s]+$/, "")}. ${withoutBasalt(MODELS, vramGb, ramGb)}` };
+              if (rtJob?.state === "error" && rtJob.error !== "Annulé" && isBasalt(m)) return { ...rtJob, error: `${(rtJob.error ?? "").replace(/[.\s]+$/, "")}. ${withoutBasalt(m, MODELS, vramGb, ramGb)}` };
               if (rtJob && (rtJob.state === "running" || rtJob.state === "error")) return rtJob;
             }
             return modelJob;
