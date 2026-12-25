@@ -221,6 +221,7 @@ se règle à un seul endroit (`BASALT_RECOMMENDED`, dans `capet-local/server/bas
 | 16 Go | STQ 3,00 bits | 14,9 Go | **Recommandé.** Essayé sur RTX 5080 Laptop : réponses, outils, image, 64K rempli |
 | 16 Go, plus de marge | STQ 2,50 bits | 13,3 Go | Se charge, mesures en cours |
 | 12 Go | STQ 2,00 bits | 11,7 Go | Non essayé par nous |
+| 16 Go, non censuré | STQ 3,00 bits | 14,9 Go | En option, jamais conseillé. Paquet de `Temproll`, construit sur celui de 16 Go : 104 tenseurs de texte refaits, tout le reste identique à l'octet près (vérifié avec l'outil de Basalt) |
 
 Pour 24 et 32 Go, le paquet NVFP4 de Meta (17,98 Gio) a été écarté. Doc du projet : le STQ
 3,50 bits reste plus proche du modèle d'origine (divergence KL 0,0353 contre 0,0491) et prend
