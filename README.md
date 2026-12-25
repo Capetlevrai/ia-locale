@@ -103,7 +103,7 @@ locale, « Moteur ») et garde celui qui va le plus vite chez toi.
 ## Mistral 5 avec le moteur Strata (Windows, NVIDIA)
 
 Le modèle « Mistral 5 Strata » est un choix de plus, à côté des autres profils Mistral 5. Il utilise
-[Strata](https://github.com/Niko1221/Strata) (licence MIT) à la place de llama.cpp. Le plugin
+[Strata](https://github.com/Niko1221/Strata) à la place de llama.cpp. Le plugin
 télécharge le moteur et le modèle à la demande, vérifie leur empreinte et les garde dans son
 dossier : rien n'est installé dans Windows.
 
@@ -114,6 +114,12 @@ dossier : rien n'est installé dans Windows.
   à OBS (4 Gio de VRAM). Sur un portable RTX 5080 16 Go : 40 à 54 tok/s.
 - **RAM** : le plugin règle la part de Strata selon la RAM libre. S'il en reste trop peu, il refuse de
   charger et demande de fermer des applications.
+- **Licences** : la licence MIT ne couvre que le moteur Strata. Les poids et le brouillon DMTP5 dérivent
+  de [Mistral 5 Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), de Mistral AI, et
+  suivent sa licence « Mistral 5 Ecosystem Open-Weight » : lis-la avant un usage professionnel.
+- **Crédits** : compression GSQ-RCO des poids par
+  [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF) ; brouillon
+  DMTP5 par [le projet Strata](https://huggingface.co/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata).
 
 ## Oh My Pi optimisé (économie de contexte)
 
